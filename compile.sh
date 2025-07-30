@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+gcc -o jabo jabo.c write_png.c box.c buffer.c wlr-screencopy-unstable-v1-protocol.c xdg-output-unstable-v1-client-protocol.c -lwayland-client -lm $(pkg-config --cflags --libs pixman-1) -lpng
