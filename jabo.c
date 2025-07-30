@@ -167,29 +167,53 @@ static void screencopy_frame_handle_ready(void *data,
 
 	if (output->buffer && output->buffer->data) {
 			pixman_image_t *image = pixman_image_create_bits(
-				PIXMAN_b8g8r8a8,
+				PIXMAN_a8r8g8b8,
 				output->buffer->width,
 				output->buffer->height,
 				(uint32_t *)output->buffer->data,
 				output->buffer->stride
 			);
 
-			if (image) {
-				char path[512];
-				time_t now = time(NULL);
-				snprintf(path, sizeof(path), "%s/screenshots/ss_%ld.png", getenv("HOME"), (long)now);
-				FILE *fp = fopen(path, "wb");
+		if (image) {
+			static int counter = 1;
+			char path[512];
+			time_t now = time(NULL);
+			const char *home = getenv("HOME");
+			int written = 0;
+			FILE *fp = NULL;
+
+			do {
+				written = snprintf(path, sizeof(path), "%s/screenshots/ss_%ld_%d.png", home, (long)now, counter);
+
+				if (written < 0 || written >= (int)sizeof(path)) {
+					fprintf(stderr, "Path too long for screenshot file!\n");
+					break;
+				}
+
+				fp = fopen(path, "rb");
 
 				if (fp) {
-					write_to_png_stream(image, fp, 3);
 					fclose(fp);
+					counter++;
 				}
 				else {
-					fprintf(stderr, "Failed to open %s for writing\n", path);
+					break;
 				}
+			} while (1);
 
-				pixman_image_unref(image);
+			fp = fopen(path, "wb");
+
+			if (fp) {
+				write_to_png_stream(image, fp, 3);
+				fclose(fp);
+				counter++;
 			}
+			else {
+				fprintf(stderr, "Failed to open %s for writing\n", path);
+			}
+
+			pixman_image_unref(image);
+		}
 	}
 }
 

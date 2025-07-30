@@ -37,8 +37,6 @@ static void pack_row32(uint8_t *restrict row_out, const uint32_t *restrict row_i
 int write_to_png_stream(pixman_image_t *image, FILE *stream,
 		int comp_level) {
 	pixman_format_code_t format = pixman_image_get_format(image);
-	assert(format == PIXMAN_a8r8g8b8 || format == PIXMAN_x8r8g8b8);
-
 	int width = pixman_image_get_width(image);
 	int height = pixman_image_get_height(image);
 	int stride = pixman_image_get_stride(image);
@@ -100,7 +98,15 @@ int write_to_png_stream(pixman_image_t *image, FILE *stream,
 
 	png_set_IHDR(png, info, width, height, bit_depth, color_type,
 		PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
+
 	png_write_info(png, info);
+    pixman_format_code_t c_format = pixman_image_get_format(image);
+
+	if (c_format == PIXMAN_a8r8g8b8 || c_format == PIXMAN_x8r8g8b8) {
+        // These formats are BGRA in memory, but PNG expects RGBA.
+        // Tell libpng to swap the R and B channels.
+        png_set_bgr(png);
+    }
 
 	png_set_compression_level(png, comp_level);
 
