@@ -163,8 +163,6 @@ static void screencopy_frame_handle_ready(void *data,
 	struct joutput *output = data;
 	++output->state->n_done;
 
-	debug("Frame handle ready");
-
 	if (output->buffer && output->buffer->data) {
 			pixman_image_t *image = pixman_image_create_bits(
 				PIXMAN_a8r8g8b8,
@@ -191,6 +189,7 @@ static void screencopy_frame_handle_ready(void *data,
 				}
 
 				fp = fopen(path, "rb");
+				debug("Image saved.");
 
 				if (fp) {
 					fclose(fp);
@@ -233,6 +232,21 @@ static const struct zwlr_screencopy_frame_v1_listener screencopy_frame_listener 
 // -------------------
 
 int main(int argc, char *argv[]) {
+	long monitor = -1;
+
+	if (argc == 2) {
+		char *endptr = NULL;
+		long val = strtol(argv[1], &endptr, 10);
+
+		if ((*endptr == '\0') && (val > 0)) {
+			monitor = (int)val - 1;
+		}
+		else {
+			fprintf(stderr, "Invalid monitor number: %s\n", argv[1]);
+			return EXIT_FAILURE;
+		}
+	}
+
 	struct jstate state = {0};
 	wl_list_init(&state.outputs);
 	state.display = wl_display_connect(NULL);
@@ -246,11 +260,17 @@ int main(int argc, char *argv[]) {
 	bool use_greatest_scale = true;
 	double scale = 1.0;
 	bool with_cursor = false;
+	int output_idx = 0;
 
 	wl_list_for_each(output, &state.outputs, link) {
-		debug("Output found.");
+		if (monitor != -1 && output_idx != monitor) {
+			output_idx++;
+			continue;
+		}
+		debug("Processing output.");
 
 		if ((geometry != NULL) && !intersect_box(geometry, &output->logical_geometry)) {
+			output_idx++;
 			continue;
 		}
 
@@ -265,9 +285,12 @@ int main(int argc, char *argv[]) {
 			&screencopy_frame_listener, output);
 
 		++n_pending;
-	}
 
-	fprintf(stderr, "Waiting for %zu frames to be ready\n", n_pending);
+		if (monitor != -1) {
+			break;
+		}
+		output_idx++;
+	}
 
 	bool done = false;
 
