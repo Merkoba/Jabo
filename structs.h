@@ -17,6 +17,7 @@ struct jstate {
     uint32_t border_weight;
     bool display_dimensions;
     const char *font_family;
+    struct wl_compositor *compositor;
 
 	struct {
 		uint32_t background;

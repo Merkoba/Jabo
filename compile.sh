@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-gcc -o jabo \
+gcc -o "$1" \
   jabo.c \
   utils.c \
   wayland.c \
@@ -18,4 +18,6 @@ gcc -o jabo \
   -lwayland-client -lm $(pkg-config --cflags --libs pixman-1) \
   -lpng -ljpeg -lcairo -lwayland-cursor &&
 
-mv jabo /home/yo/path/jabo
+if [ "$1" = "jabo" ]; then
+  mv jabo /home/yo/path/jabo
+fi

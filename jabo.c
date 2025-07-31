@@ -146,14 +146,19 @@ int main(int argc, char *argv[]) {
 			scale = output->logical_scale;
 		}
 
+		output->surface = wl_compositor_create_surface(state.compositor);
+
 		output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
 			state.screencopy_manager, with_cursor, output->wl_output);
 
-		output->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-			state.layer_shell, output->surface, output->wl_output,
-			ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "selection");
-		zwlr_layer_surface_v1_add_listener(output->layer_surface,
-		  &layer_surface_listener, output);
+		if (output->surface != NULL) {
+			output->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
+				state.layer_shell, output->surface, output->wl_output,
+				ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "selection");
+
+			zwlr_layer_surface_v1_add_listener(output->layer_surface,
+			&layer_surface_listener, output);
+		}
 
 		zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
 			&screencopy_frame_listener, output);

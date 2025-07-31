@@ -99,6 +99,10 @@ void handle_global(void *data, struct wl_registry *registry,
 		state->layer_shell = wl_registry_bind(registry, name,
 			&zwlr_layer_shell_v1_interface, 1);
 	}
+	else if (strcmp(interface, wl_compositor_interface.name) == 0) {
+		state->compositor = wl_registry_bind(registry, name,
+			&wl_compositor_interface, 4);
+	}
 }
 
 void handle_global_remove(void *data, struct wl_registry *registry,
@@ -159,7 +163,6 @@ const struct zwlr_screencopy_frame_v1_listener screencopy_frame_listener = {
 void output_frame_handle_done(void *data, struct wl_callback *callback,
 		uint32_t time) {
 	struct joutput *output = data;
-
 	wl_callback_destroy(callback);
 	output->frame_callback = NULL;
 
