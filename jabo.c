@@ -11,6 +11,8 @@
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 
+char *last_path = NULL;
+
 void debug(const char *msg) {
 	fprintf(stderr, "%s\n", msg);
 }
@@ -188,6 +190,8 @@ static void screencopy_frame_handle_ready(void *data,
 					break;
 				}
 
+				if (last_path) free(last_path);
+				last_path = strdup(path);
 				fp = fopen(path, "rb");
 				debug("Image saved.");
 
@@ -337,6 +341,13 @@ int main(int argc, char *argv[]) {
 
 	if (state.display != NULL) {
 		wl_display_disconnect(state.display);
+	}
+
+	if (last_path) {
+		printf("%s\n", last_path);
+	}
+	else {
+		printf("NULL\n");
 	}
 
 	return EXIT_SUCCESS;
