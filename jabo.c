@@ -185,12 +185,12 @@ static void screencopy_frame_handle_ready(void *data,
 			FILE *fp = NULL;
 
 			do {
-			   if (counter > 0) {
+				if (counter > 0) {
 					written = snprintf(path, sizeof(path), "%s/%s_%d.png", outpath ? outpath : ".", filename, counter + 1);
-			   }
-			   else {
+				}
+				else {
 					written = snprintf(path, sizeof(path), "%s/%s.png", outpath ? outpath : ".", filename);
-			   }
+				}
 
 				if (written < 0 || written >= (int)sizeof(path)) {
 					fprintf(stderr, "Path too long for screenshot file!\n");
@@ -313,6 +313,7 @@ int main(int argc, char *argv[]) {
 		if (monitor != -1) {
 			break;
 		}
+
 		output_idx++;
 	}
 
