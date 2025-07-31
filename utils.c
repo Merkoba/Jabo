@@ -5,13 +5,29 @@ extern long monitor;
 extern char *last_path;
 extern char *outpath;
 extern char *filename;
+extern int crop_x, crop_y, crop_width, crop_height;
 
 void save_file(struct joutput *output) {
+    int x = crop_x;
+    int y = crop_y;
+    int w = crop_width;
+    int h = crop_height;
+
+    if ((x == 0) && (y == 0) && (w == 0) && (h == 0)) {
+        w = output->buffer->width;
+        h = output->buffer->height;
+    }
+
+    if (w == 0) w = output->buffer->width - x;
+    if (h == 0) h = output->buffer->height - y;
+
+    uint32_t *cropped_data = (uint32_t *)output->buffer->data + y * (output->buffer->stride / 4) + x;
+
     pixman_image_t *image = pixman_image_create_bits(
         PIXMAN_a8r8g8b8,
-        output->buffer->width,
-        output->buffer->height,
-        (uint32_t *)output->buffer->data,
+        w,
+        h,
+        cropped_data,
         output->buffer->stride
     );
 

@@ -7,6 +7,7 @@ long monitor = -1;
 char *last_path = NULL;
 char *outpath = NULL;
 char *filename = "ss_%ld";
+int crop_x, crop_y, crop_width, crop_height = 0;
 
 int get_arguments(int argc, char *argv[]) {
 	extern const char *version;
@@ -17,6 +18,10 @@ int get_arguments(int argc, char *argv[]) {
 			printf("  --monitor N   Select monitor number N (1-based)\n");
 			printf("  --path DIR    Output directory for screenshot\n");
 			printf("  --name NAME   Output filename (without extension)\n");
+			printf("  --x      Crop region X coordinate\n");
+			printf("  --y      Crop region Y coordinate\n");
+			printf("  --width  Crop region width\n");
+			printf("  --height Crop region height\n");
 			printf("  --help        Show this help message\n");
 			printf("  --version     Show version information\n");
 			return EXIT_SUCCESS;
@@ -27,8 +32,14 @@ int get_arguments(int argc, char *argv[]) {
 		}
 	}
 
+	bool matches(const char *name, int i) {
+		char arg[128];
+		snprintf(arg, sizeof(arg), "--%s", name);
+		return (strcmp(argv[i], arg) == 0) && ((i + 1) < argc);
+	}
+
 	for (int i = 1; i < argc; ++i) {
-		if (strcmp(argv[i], "--monitor") == 0 && i + 1 < argc) {
+		if (matches("monitor", i)) {
 			char *endptr = NULL;
 			long val = strtol(argv[i + 1], &endptr, 10);
 
@@ -41,12 +52,28 @@ int get_arguments(int argc, char *argv[]) {
 				return EXIT_FAILURE;
 			}
 		}
-		else if (strcmp(argv[i], "--path") == 0 && i + 1 < argc) {
+		else if (matches("path", i)) {
 			outpath = argv[i + 1];
 			i++;
 		}
-		else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+		else if (matches("name", i)) {
 			filename = argv[i + 1];
+			i++;
+		}
+		else if (matches("x", i)) {
+			crop_x = atoi(argv[i + 1]);
+			i++;
+		}
+		else if (matches("y", i)) {
+			crop_y = atoi(argv[i + 1]);
+			i++;
+		}
+		else if (matches("width", i)) {
+			crop_width = atoi(argv[i + 1]);
+			i++;
+		}
+		else if (matches("height", i)) {
+			crop_height = atoi(argv[i + 1]);
 			i++;
 		}
 		else {
