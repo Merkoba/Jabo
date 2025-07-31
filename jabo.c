@@ -10,8 +10,11 @@
 #include "write_png.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
-#include "structs.h"
 
+#include "structs.h"
+#include "version.h"
+
+long monitor = -1;
 char *last_path = NULL;
 char *outpath = NULL;
 char *filename = "ss_%ld";
@@ -202,7 +205,23 @@ static const struct zwlr_screencopy_frame_v1_listener screencopy_frame_listener 
 // -------------------
 
 int main(int argc, char *argv[]) {
-	long monitor = -1;
+	extern const char *version;
+
+	for (int i = 1; i < argc; ++i) {
+		if (strcmp(argv[i], "--help") == 0) {
+			printf("Usage: %s [--monitor N] [--path DIR] [--name NAME] [--help] [--version]\n", argv[0]);
+			printf("  --monitor N   Select monitor number N (1-based)\n");
+			printf("  --path DIR    Output directory for screenshot\n");
+			printf("  --name NAME   Output filename (without extension)\n");
+			printf("  --help        Show this help message\n");
+			printf("  --version     Show version information\n");
+			return EXIT_SUCCESS;
+		}
+		else if (strcmp(argv[i], "--version") == 0) {
+			printf("%s\n", version);
+			return EXIT_SUCCESS;
+		}
+	}
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--monitor") == 0 && i + 1 < argc) {
