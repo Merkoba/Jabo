@@ -19,10 +19,6 @@ char *last_path = NULL;
 char *outpath = NULL;
 char *filename = "ss_%ld";
 
-void debug(const char *msg) {
-	fprintf(stderr, "%s\n", msg);
-}
-
 static void output_handle_geometry(void *data, struct wl_output *wl_output,
 		int32_t x, int32_t y, int32_t physical_width, int32_t physical_height,
 		int32_t subpixel, const char *make, const char *model,
@@ -111,7 +107,6 @@ static void screencopy_frame_handle_buffer(void *data,
 		create_buffer(output->state->shm, format, width, height, stride);
 
 	if (output->buffer == NULL) {
-		debug("Failed to create buffer");
 		exit(EXIT_FAILURE);
 	}
 
