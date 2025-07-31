@@ -100,9 +100,8 @@ int write_to_png_stream(pixman_image_t *image, FILE *stream,
 		PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
 
 	png_write_info(png, info);
-    pixman_format_code_t c_format = pixman_image_get_format(image);
 
-	if (c_format == PIXMAN_a8r8g8b8 || c_format == PIXMAN_x8r8g8b8) {
+	if (format == PIXMAN_a8r8g8b8 || format == PIXMAN_x8r8g8b8) {
         // These formats are BGRA in memory, but PNG expects RGBA.
         // Tell libpng to swap the R and B channels.
         png_set_bgr(png);

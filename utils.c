@@ -6,6 +6,7 @@ extern char *last_path;
 extern char *outpath;
 extern char *filename;
 extern int crop_x, crop_y, crop_width, crop_height;
+extern char *format;
 
 void save_file(struct joutput *output) {
     int x = crop_x;
@@ -41,10 +42,10 @@ void save_file(struct joutput *output) {
 
         do {
             if (counter > 0) {
-                written = snprintf(path, sizeof(path), "%s/%s_%d.png", outpath ? outpath : ".", filename, counter + 1);
+                written = snprintf(path, sizeof(path), "%s/%s_%d.%s", outpath ? outpath : ".", filename, counter + 1, format);
             }
             else {
-                written = snprintf(path, sizeof(path), "%s/%s.png", outpath ? outpath : ".", filename);
+                written = snprintf(path, sizeof(path), "%s/%s.%s", outpath ? outpath : ".", filename, format);
             }
 
             if (written < 0 || written >= (int)sizeof(path)) {
@@ -68,7 +69,13 @@ void save_file(struct joutput *output) {
         fp = fopen(path, "wb");
 
         if (fp) {
-            write_to_png_stream(image, fp, 3);
+            if (strcmp(format, "png") == 0) {
+                write_to_png_stream(image, fp, 3);
+            }
+            else if (strcmp(format, "jpg") == 0) {
+                write_to_jpeg_stream(image, fp, 85);
+            }
+
             fclose(fp);
             counter++;
         }

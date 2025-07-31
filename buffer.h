@@ -13,6 +13,7 @@ struct jbuffer {
 
 struct jbuffer *create_buffer(struct wl_shm *shm, enum wl_shm_format format,
 	int32_t width, int32_t height, int32_t stride);
+
 void destroy_buffer(struct jbuffer *buffer);
 
 #endif

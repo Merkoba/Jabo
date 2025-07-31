@@ -6,28 +6,30 @@
 long monitor = -1;
 char *last_path = NULL;
 char *outpath = NULL;
-char *filename = "ss_%ld";
+char *filename = "image";
 int crop_x, crop_y, crop_width, crop_height = 0;
+char *format = "png";
 
 bool get_arguments(int argc, char *argv[]) {
 	extern const char *version;
 
-	void print(const char *info) {
-		printf("  %s\n", info);
+	void print(const char *name, const char *info) {
+		printf("  --%s   %s\n", name, info);
 	}
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--help") == 0) {
 			printf("Usage: %s [--monitor N] [--path DIR] [--name NAME] [--help] [--version]\n", argv[0]);
-			print("  --monitor N   Select monitor number N (1-based)");
-			print("  --path DIR    Output directory for screenshot");
-			print("  --name NAME   Output filename (without extension)");
-			print("  --x      Crop region X coordinate");
-			print("  --y      Crop region Y coordinate");
-			print("  --width  Crop region width");
-			print("  --height Crop region height");
-			print("  --help        Show this help message");
-			print("  --version     Show version information");
+			print("--monitor N", "Select monitor number N (1-based)");
+			print("--path DIR", "Output directory for screenshot");
+			print("--name NAME", "Output filename (without extension)");
+			print("--x", "Crop region X coordinate");
+			print("--y", "Crop region Y coordinate");
+			print("--width", "Crop region width");
+			print("--height", "Crop region height");
+			print("--format", "File format (png or jpg)");
+			print("--help", "Show this help message");
+			print("--version", "Show version information");
 			return false;
 		}
 		else if (strcmp(argv[i], "--version") == 0) {
@@ -42,42 +44,62 @@ bool get_arguments(int argc, char *argv[]) {
 		return (strcmp(argv[i], arg) == 0) && ((i + 1) < argc);
 	}
 
+	int get_int(int i) {
+		return atoi(argv[i + 1]);
+	}
+
+	long get_long(int i) {
+		char *endptr = NULL;
+		long val = strtol(argv[i + 1], &endptr, 10);
+
+		if ((*endptr == '\0') && (val > 0)) {
+			return (int)val - 1;
+		}
+		else {
+			return 0;
+		}
+	}
+
+	char *get_string(int i) {
+		return argv[i + 1];
+	}
+
 	for (int i = 1; i < argc; ++i) {
 		if (matches("monitor", i)) {
-			char *endptr = NULL;
-			long val = strtol(argv[i + 1], &endptr, 10);
-
-			if ((*endptr == '\0') && (val > 0)) {
-				monitor = (int)val - 1;
-				i++;
-			}
-			else {
-				fprintf(stderr, "Invalid monitor number: %s\n", argv[i + 1]);
-				return false;
-			}
+			monitor = get_long(i);
+			i++;
 		}
 		else if (matches("path", i)) {
-			outpath = argv[i + 1];
+			outpath = get_string(i);
 			i++;
 		}
 		else if (matches("name", i)) {
-			filename = argv[i + 1];
+			filename = get_string(i);
 			i++;
 		}
 		else if (matches("x", i)) {
-			crop_x = atoi(argv[i + 1]);
+			crop_x = get_int(i);
 			i++;
 		}
 		else if (matches("y", i)) {
-			crop_y = atoi(argv[i + 1]);
+			crop_y = get_int(i);
 			i++;
 		}
 		else if (matches("width", i)) {
-			crop_width = atoi(argv[i + 1]);
+			crop_width = get_int(i);
 			i++;
 		}
 		else if (matches("height", i)) {
-			crop_height = atoi(argv[i + 1]);
+			crop_height = get_int(i);
+			i++;
+		}
+		else if (matches("format", i)) {
+			format = get_string(i);
+
+			if (strcmp(format, "jpeg") == 0) {
+				format = "jpg";
+			}
+
 			i++;
 		}
 		else {
