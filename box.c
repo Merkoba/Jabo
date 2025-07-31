@@ -59,3 +59,10 @@ bool intersect_box(struct jbox *a, struct jbox *b) {
 
 	return !is_empty_box(&box);
 }
+
+bool box_intersect(const struct jbox *a, const struct jbox *b) {
+	return a->x < b->x + b->width &&
+		a->x + a->width > b->x &&
+		a->y < b->y + b->height &&
+		a->height + a->y > b->y;
+}

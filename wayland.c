@@ -1,5 +1,8 @@
+#include <wayland-cursor.h>
+
 #include "common.h"
 #include "wayland.h"
+#include "render.h"
 
 void output_handle_geometry(void *data, struct wl_output *wl_output,
 		int32_t x, int32_t y, int32_t physical_width, int32_t physical_height,
@@ -39,6 +42,30 @@ const struct wl_output_listener output_listener = {
 	.scale = output_handle_scale,
 };
 
+void layer_surface_handle_configure(void *data,
+		struct zwlr_layer_surface_v1 *surface,
+		uint32_t serial, uint32_t width, uint32_t height) {
+	struct joutput *output = data;
+
+	output->configured = true;
+	output->width = width;
+	output->height = height;
+
+	zwlr_layer_surface_v1_ack_configure(surface, serial);
+	send_frame(output);
+}
+
+static void layer_surface_handle_closed(void *data,
+		struct zwlr_layer_surface_v1 *surface) {
+	struct joutput *output = data;
+	destroy_output(output);
+}
+
+const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
+	.configure = layer_surface_handle_configure,
+	.closed = layer_surface_handle_closed,
+};
+
 void handle_global(void *data, struct wl_registry *registry,
 		uint32_t name, const char *interface, uint32_t version) {
 	struct jstate *state = data;
@@ -67,6 +94,10 @@ void handle_global(void *data, struct wl_registry *registry,
 	else if (strcmp(interface, zwlr_screencopy_manager_v1_interface.name) == 0) {
 		state->screencopy_manager = wl_registry_bind(registry, name,
 			&zwlr_screencopy_manager_v1_interface, 1);
+	}
+	else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
+		state->layer_shell = wl_registry_bind(registry, name,
+			&zwlr_layer_shell_v1_interface, 1);
 	}
 }
 
@@ -124,3 +155,85 @@ const struct zwlr_screencopy_frame_v1_listener screencopy_frame_listener = {
 	.ready = screencopy_frame_handle_ready,
 	.failed = screencopy_frame_handle_failed,
 };
+
+void output_frame_handle_done(void *data, struct wl_callback *callback,
+		uint32_t time) {
+	struct joutput *output = data;
+
+	wl_callback_destroy(callback);
+	output->frame_callback = NULL;
+
+	if (output->dirty) {
+		send_frame(output);
+	}
+}
+
+void send_frame(struct joutput *output) {
+	struct jstate *state = output->state;
+
+	if (!output->configured) {
+		return;
+	}
+
+	int32_t buffer_width = output->width * output->scale;
+	int32_t buffer_height = output->height * output->scale;
+
+	output->current_buffer = get_next_buffer(state->shm, output->buffers,
+		buffer_width, buffer_height);
+
+	if (output->current_buffer == NULL) {
+		return;
+	}
+
+	output->current_buffer->busy = true;
+
+	cairo_identity_matrix(output->current_buffer->cairo);
+	cairo_scale(output->current_buffer->cairo, output->scale, output->scale);
+
+	render(output);
+
+	output->frame_callback = wl_surface_frame(output->surface);
+
+	wl_callback_add_listener(output->frame_callback,
+		&output_frame_listener, output);
+
+	wl_surface_attach(output->surface, output->current_buffer->buffer, 0, 0);
+	wl_surface_damage(output->surface, 0, 0, output->width, output->height);
+	wl_surface_set_buffer_scale(output->surface, output->scale);
+	wl_surface_commit(output->surface);
+	output->dirty = false;
+}
+
+const struct wl_callback_listener output_frame_listener = {
+	.done = output_frame_handle_done,
+};
+
+void destroy_output(struct joutput *output) {
+	if (output == NULL) {
+		return;
+	}
+
+	wl_list_remove(&output->link);
+	finish_buffer(&output->buffers[0]);
+	finish_buffer(&output->buffers[1]);
+
+	if (output->cursor_theme) {
+		wl_cursor_theme_destroy(output->cursor_theme);
+	}
+
+	zwlr_layer_surface_v1_destroy(output->layer_surface);
+
+	if (output->xdg_output) {
+		zxdg_output_v1_destroy(output->xdg_output);
+	}
+
+	wl_surface_destroy(output->surface);
+
+	if (output->frame_callback) {
+		wl_callback_destroy(output->frame_callback);
+	}
+
+	wl_output_destroy(output->wl_output);
+	free(output->logical_geometry.label);
+	free(output);
+}

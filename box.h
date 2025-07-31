@@ -12,5 +12,6 @@ struct jbox {
 bool parse_box(struct jbox *box, const char *str);
 bool is_empty_box(struct jbox *box);
 bool intersect_box(struct jbox *a, struct jbox *b);
+bool box_intersect(const struct jbox *a, const struct jbox *b);
 
 #endif
