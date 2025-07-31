@@ -9,26 +9,30 @@ char *outpath = NULL;
 char *filename = "ss_%ld";
 int crop_x, crop_y, crop_width, crop_height = 0;
 
-int get_arguments(int argc, char *argv[]) {
+bool get_arguments(int argc, char *argv[]) {
 	extern const char *version;
+
+	void print(const char *info) {
+		printf("  %s\n", info);
+	}
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--help") == 0) {
 			printf("Usage: %s [--monitor N] [--path DIR] [--name NAME] [--help] [--version]\n", argv[0]);
-			printf("  --monitor N   Select monitor number N (1-based)\n");
-			printf("  --path DIR    Output directory for screenshot\n");
-			printf("  --name NAME   Output filename (without extension)\n");
-			printf("  --x      Crop region X coordinate\n");
-			printf("  --y      Crop region Y coordinate\n");
-			printf("  --width  Crop region width\n");
-			printf("  --height Crop region height\n");
-			printf("  --help        Show this help message\n");
-			printf("  --version     Show version information\n");
-			return EXIT_SUCCESS;
+			print("  --monitor N   Select monitor number N (1-based)");
+			print("  --path DIR    Output directory for screenshot");
+			print("  --name NAME   Output filename (without extension)");
+			print("  --x      Crop region X coordinate");
+			print("  --y      Crop region Y coordinate");
+			print("  --width  Crop region width");
+			print("  --height Crop region height");
+			print("  --help        Show this help message");
+			print("  --version     Show version information");
+			return false;
 		}
 		else if (strcmp(argv[i], "--version") == 0) {
 			printf("%s\n", version);
-			return EXIT_SUCCESS;
+			return false;
 		}
 	}
 
@@ -49,7 +53,7 @@ int get_arguments(int argc, char *argv[]) {
 			}
 			else {
 				fprintf(stderr, "Invalid monitor number: %s\n", argv[i + 1]);
-				return EXIT_FAILURE;
+				return false;
 			}
 		}
 		else if (matches("path", i)) {
@@ -78,15 +82,15 @@ int get_arguments(int argc, char *argv[]) {
 		}
 		else {
 			fprintf(stderr, "Unknown or incomplete argument: %s\n", argv[i]);
-			return EXIT_FAILURE;
+			return false;
 		}
 	}
 
-	return EXIT_SUCCESS;
+	return true;
 }
 
 int main(int argc, char *argv[]) {
-	if (get_arguments(argc, argv) != EXIT_SUCCESS) {
+	if (!get_arguments(argc, argv)) {
 		return EXIT_FAILURE;
 	}
 
