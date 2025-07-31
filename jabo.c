@@ -12,6 +12,8 @@
 #include "xdg-output-unstable-v1-client-protocol.h"
 
 char *last_path = NULL;
+char *outpath = NULL;
+char *filename = "ss_%ld";
 
 void debug(const char *msg) {
 	fprintf(stderr, "%s\n", msg);
@@ -175,7 +177,7 @@ static void screencopy_frame_handle_ready(void *data,
 			);
 
 		if (image) {
-			static int counter = 1;
+			static int counter = 0;
 			char path[512];
 			time_t now = time(NULL);
 			const char *home = getenv("HOME");
@@ -183,7 +185,12 @@ static void screencopy_frame_handle_ready(void *data,
 			FILE *fp = NULL;
 
 			do {
-				written = snprintf(path, sizeof(path), "%s/screenshots/ss_%ld_%d.png", home, (long)now, counter);
+			   if (counter > 0) {
+					written = snprintf(path, sizeof(path), "%s/%s_%d.png", outpath ? outpath : ".", filename, counter + 1);
+			   }
+			   else {
+					written = snprintf(path, sizeof(path), "%s/%s.png", outpath ? outpath : ".", filename);
+			   }
 
 				if (written < 0 || written >= (int)sizeof(path)) {
 					fprintf(stderr, "Path too long for screenshot file!\n");
@@ -193,7 +200,6 @@ static void screencopy_frame_handle_ready(void *data,
 				if (last_path) free(last_path);
 				last_path = strdup(path);
 				fp = fopen(path, "rb");
-				debug("Image saved.");
 
 				if (fp) {
 					fclose(fp);
@@ -238,15 +244,30 @@ static const struct zwlr_screencopy_frame_v1_listener screencopy_frame_listener 
 int main(int argc, char *argv[]) {
 	long monitor = -1;
 
-	if (argc == 2) {
-		char *endptr = NULL;
-		long val = strtol(argv[1], &endptr, 10);
+	for (int i = 1; i < argc; ++i) {
+		if (strcmp(argv[i], "--monitor") == 0 && i + 1 < argc) {
+			char *endptr = NULL;
+			long val = strtol(argv[i + 1], &endptr, 10);
 
-		if ((*endptr == '\0') && (val > 0)) {
-			monitor = (int)val - 1;
+			if ((*endptr == '\0') && (val > 0)) {
+				monitor = (int)val - 1;
+				i++;
+			}
+			else {
+				fprintf(stderr, "Invalid monitor number: %s\n", argv[i + 1]);
+				return EXIT_FAILURE;
+			}
+		}
+		else if (strcmp(argv[i], "--path") == 0 && i + 1 < argc) {
+			outpath = argv[i + 1];
+			i++;
+		}
+		else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+			filename = argv[i + 1];
+			i++;
 		}
 		else {
-			fprintf(stderr, "Invalid monitor number: %s\n", argv[1]);
+			fprintf(stderr, "Unknown or incomplete argument: %s\n", argv[i]);
 			return EXIT_FAILURE;
 		}
 	}
@@ -271,7 +292,6 @@ int main(int argc, char *argv[]) {
 			output_idx++;
 			continue;
 		}
-		debug("Processing output.");
 
 		if ((geometry != NULL) && !intersect_box(geometry, &output->logical_geometry)) {
 			output_idx++;
