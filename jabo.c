@@ -1,13 +1,3 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <wayland-client.h>
-#include <wayland-client-protocol.h>
-
-#include "box.h"
-#include "buffer.h"
-#include "structs.h"
 #include "version.h"
 #include "wayland.h"
 
@@ -16,7 +6,7 @@ char *last_path = NULL;
 char *outpath = NULL;
 char *filename = "ss_%ld";
 
-int main(int argc, char *argv[]) {
+int get_arguments(int argc, char *argv[]) {
 	extern const char *version;
 
 	for (int i = 1; i < argc; ++i) {
@@ -61,6 +51,14 @@ int main(int argc, char *argv[]) {
 			fprintf(stderr, "Unknown or incomplete argument: %s\n", argv[i]);
 			return EXIT_FAILURE;
 		}
+	}
+
+	return EXIT_SUCCESS;
+}
+
+int main(int argc, char *argv[]) {
+	if (get_arguments(argc, argv) != EXIT_SUCCESS) {
+		return EXIT_FAILURE;
 	}
 
 	struct jstate state = {0};
