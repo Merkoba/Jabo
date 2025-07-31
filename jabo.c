@@ -1,5 +1,7 @@
+#include "common.h"
 #include "version.h"
 #include "wayland.h"
+#include "buffer.h"
 
 long monitor = -1;
 char *last_path = NULL;
