@@ -15,9 +15,10 @@ gcc -o "$1" \
   common.c \
   protocols/generated/wlr-layer-shell-unstable-v1-protocol.c \
   protocols/generated/wlr-screencopy-unstable-v1-protocol.c \
-  protocols/generated/xdg-shell-client-protocol.c \
-  protocols/generated/xdg-output-unstable-v1-client-protocol.c \
+  protocols/generated/xdg-shell-protocol.c \
+  protocols/generated/xdg-output-unstable-v1-protocol.c \
   protocols/generated/cursor-shape-v1-protocol.c \
+  protocols/generated/tablet-unstable-v2-protocol.c \
   -lwayland-client -lm $(pkg-config --cflags --libs pixman-1) \
   -lpng -ljpeg -lcairo -lwayland-cursor &&
 
