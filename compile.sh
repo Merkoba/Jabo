@@ -4,6 +4,7 @@ gcc -o "$1" \
   jabo.c \
   utils.c \
   wayland.c \
+  overlay.c \
   write_png.c \
   write_jpg.c \
   version.c \
@@ -11,10 +12,12 @@ gcc -o "$1" \
   buffer.c \
   pool-buffer.c \
   render.c \
+  common.c \
   protocols/generated/wlr-layer-shell-unstable-v1-protocol.c \
   protocols/generated/wlr-screencopy-unstable-v1-protocol.c \
   protocols/generated/xdg-shell-client-protocol.c \
   protocols/generated/xdg-output-unstable-v1-client-protocol.c \
+  protocols/generated/cursor-shape-v1-protocol.c \
   -lwayland-client -lm $(pkg-config --cflags --libs pixman-1) \
   -lpng -ljpeg -lcairo -lwayland-cursor &&
 

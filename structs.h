@@ -3,6 +3,13 @@
 
 #include "pool-buffer.h"
 
+struct jbox {
+    int32_t x, y;
+    int32_t width, height;
+    char *label;
+    struct wl_list link;
+};
+
 struct jstate {
     struct wl_display *display;
     struct wl_registry *registry;
@@ -18,6 +25,14 @@ struct jstate {
     bool display_dimensions;
     const char *font_family;
     struct wl_compositor *compositor;
+    bool restrict_selection;
+    bool fixed_aspect_ratio;
+	double aspect_ratio;
+    struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
+    bool single_point;
+    struct jbox result;
+    bool running;
+    bool edit_anchor;
 
 	struct {
 		uint32_t background;
@@ -32,13 +47,6 @@ struct jabout {
     struct wl_output *wl_output;
     struct jabout_buffer *buffer;
     struct zwlr_screencopy_frame_v1 *screencopy_frame;
-};
-
-struct jbox {
-    int32_t x, y;
-    int32_t width, height;
-    char *label;
-    struct wl_list link;
 };
 
 bool parse_box(struct jbox *box, const char *str);
@@ -68,6 +76,7 @@ struct joutput {
     struct pool_buffer *current_buffer;
     struct wl_callback *frame_callback;
     struct wl_cursor_theme *cursor_theme;
+    struct wl_cursor_image *cursor_image;
 };
 
 struct jselection {
