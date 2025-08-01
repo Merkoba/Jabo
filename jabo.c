@@ -49,15 +49,7 @@ bool get_arguments(int argc, char *argv[]) {
 	}
 
 	long get_long(int i) {
-		char *endptr = NULL;
-		long val = strtol(argv[i + 1], &endptr, 10);
-
-		if ((*endptr == '\0') && (val > 0)) {
-			return (int)val - 1;
-		}
-		else {
-			return 0;
-		}
+		return strtol(argv[i + 1], NULL, 10);
 	}
 
 	char *get_string(int i) {
@@ -132,7 +124,7 @@ int main(int argc, char *argv[]) {
 	int output_idx = 0;
 
 	wl_list_for_each(output, &state.outputs, link) {
-		if (monitor != -1 && output_idx != monitor) {
+		if ((monitor != -1) && ((output_idx + 1) != monitor)) {
 			output_idx++;
 			continue;
 		}
