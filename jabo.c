@@ -10,6 +10,7 @@ char *filename = "image";
 int crop_x, crop_y, crop_width, crop_height = 0;
 char *format = "png";
 bool region = false;
+bool dryrun = false;
 
 bool get_arguments(int argc, char *argv[]) {
 	extern const char *version;
@@ -30,6 +31,7 @@ bool get_arguments(int argc, char *argv[]) {
 			print("height", "Crop region height");
 			print("format", "File format (png or jpg)");
 			print("region", "Capture a specific region instead of the whole screen");
+			print("dryrun", "Simulate the capture without saving the file");
 			print("help", "Show this help message");
 			print("version", "Show version information");
 			return false;
@@ -40,10 +42,14 @@ bool get_arguments(int argc, char *argv[]) {
 		}
 	}
 
-	bool matches(const char *name, int i) {
+	bool used(const char *name, int i) {
 		char arg[128];
 		snprintf(arg, sizeof(arg), "--%s", name);
-		return (strcmp(argv[i], arg) == 0) && ((i + 1) < argc);
+		return strcmp(argv[i], arg) == 0;
+	}
+
+	bool matches(const char *name, int i) {
+		used(name, i) && ((i + 1) < argc);
 	}
 
 	int get_int(int i) {
@@ -56,14 +62,6 @@ bool get_arguments(int argc, char *argv[]) {
 
 	char *get_string(int i) {
 		return argv[i + 1];
-	}
-
-	char get_bool(int i) {
-		if ((strcmp(argv[i + 1], "true") == 0) || (strcmp(argv[i + 1], "1") == 0)) {
-			return true;
-		}
-
-		return false;
 	}
 
 	for (int i = 1; i < argc; ++i) {
@@ -104,9 +102,11 @@ bool get_arguments(int argc, char *argv[]) {
 
 			i++;
 		}
-		else if (matches("region", i)) {
-			region = get_bool(i);
-			i++;
+		else if (used("region", i)) {
+			region = true;
+		}
+		else if (used("dryrun", i)) {
+			dryrun = true;
 		}
 		else {
 			fprintf(stderr, "Unknown or incomplete argument: %s\n", argv[i]);
@@ -156,6 +156,7 @@ int main(int argc, char *argv[]) {
 			state.screencopy_manager, with_cursor, output->wl_output);
 
 		if (region) {
+			printf("Preparing overlay\n");
 			output->surface = wl_compositor_create_surface(state.compositor);
 
 			output->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
@@ -164,6 +165,8 @@ int main(int argc, char *argv[]) {
 
 			zwlr_layer_surface_v1_add_listener(output->layer_surface,
 			&layer_surface_listener, output);
+
+			wl_surface_commit(output->surface);
 		}
 
 		zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,

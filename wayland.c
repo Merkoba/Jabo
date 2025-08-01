@@ -4,6 +4,8 @@
 #include "wayland.h"
 #include "render.h"
 
+extern bool dryrun;
+
 void output_handle_geometry(void *data, struct wl_output *wl_output,
 		int32_t x, int32_t y, int32_t physical_width, int32_t physical_height,
 		int32_t subpixel, const char *make, const char *model,
@@ -46,6 +48,7 @@ void layer_surface_handle_configure(void *data,
 		struct zwlr_layer_surface_v1 *surface,
 		uint32_t serial, uint32_t width, uint32_t height) {
 	struct joutput *output = data;
+	printf("Surface handle configure");
 
 	output->configured = true;
 	output->width = width;
@@ -143,7 +146,9 @@ void screencopy_frame_handle_ready(void *data,
 	++output->state->n_done;
 
 	if (output->buffer && output->buffer->data) {
-        save_file(output);
+		if (!dryrun) {
+			save_file(output);
+		}
 	}
 }
 
