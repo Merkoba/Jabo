@@ -9,6 +9,7 @@ char *outpath = NULL;
 char *filename = "image";
 int crop_x, crop_y, crop_width, crop_height = 0;
 char *format = "png";
+bool region = false;
 
 bool get_arguments(int argc, char *argv[]) {
 	extern const char *version;
@@ -20,16 +21,17 @@ bool get_arguments(int argc, char *argv[]) {
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--help") == 0) {
 			printf("Usage: %s [--monitor N] [--path DIR] [--name NAME] [--help] [--version]\n", argv[0]);
-			print("--monitor N", "Select monitor number N (1-based)");
-			print("--path DIR", "Output directory for screenshot");
-			print("--name NAME", "Output filename (without extension)");
-			print("--x", "Crop region X coordinate");
-			print("--y", "Crop region Y coordinate");
-			print("--width", "Crop region width");
-			print("--height", "Crop region height");
-			print("--format", "File format (png or jpg)");
-			print("--help", "Show this help message");
-			print("--version", "Show version information");
+			print("monitor N", "Select monitor number N (1-based)");
+			print("path DIR", "Output directory for screenshot");
+			print("name NAME", "Output filename (without extension)");
+			print("x", "Crop region X coordinate");
+			print("y", "Crop region Y coordinate");
+			print("width", "Crop region width");
+			print("height", "Crop region height");
+			print("format", "File format (png or jpg)");
+			print("region", "Capture a specific region instead of the whole screen");
+			print("help", "Show this help message");
+			print("version", "Show version information");
 			return false;
 		}
 		else if (strcmp(argv[i], "--version") == 0) {
@@ -54,6 +56,14 @@ bool get_arguments(int argc, char *argv[]) {
 
 	char *get_string(int i) {
 		return argv[i + 1];
+	}
+
+	char get_bool(int i) {
+		if ((strcmp(argv[i + 1], "true") == 0) || (strcmp(argv[i + 1], "1") == 0)) {
+			return true;
+		}
+
+		return false;
 	}
 
 	for (int i = 1; i < argc; ++i) {
@@ -92,6 +102,10 @@ bool get_arguments(int argc, char *argv[]) {
 				format = "jpg";
 			}
 
+			i++;
+		}
+		else if (matches("region", i)) {
+			region = get_bool(i);
 			i++;
 		}
 		else {
@@ -138,12 +152,12 @@ int main(int argc, char *argv[]) {
 			scale = output->logical_scale;
 		}
 
-		output->surface = wl_compositor_create_surface(state.compositor);
-
 		output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
 			state.screencopy_manager, with_cursor, output->wl_output);
 
-		if (output->surface != NULL) {
+		if (region) {
+			output->surface = wl_compositor_create_surface(state.compositor);
+
 			output->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
 				state.layer_shell, output->surface, output->wl_output,
 				ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "selection");
