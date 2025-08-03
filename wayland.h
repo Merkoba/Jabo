@@ -13,6 +13,7 @@ extern const struct wl_registry_listener registry_listener;
 extern const struct zwlr_screencopy_frame_v1_listener screencopy_frame_listener;
 extern const struct zwlr_layer_surface_v1_listener layer_surface_listener;
 extern const struct wl_callback_listener output_frame_listener;
+extern const struct wl_seat_listener seat_listener;
 
 void save_file(struct joutput *output);
 void send_frame(struct joutput *output);

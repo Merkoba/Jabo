@@ -11,6 +11,7 @@ int crop_x, crop_y, crop_width, crop_height = 0;
 char *format = "png";
 bool region = false;
 bool dryrun = false;
+bool region_running = true;
 
 bool get_arguments(int argc, char *argv[]) {
 	extern const char *version;
@@ -195,11 +196,13 @@ int main(int argc, char *argv[]) {
 	bool done = false;
 
 	if (region) {
+		printf("Region selection mode - Press Escape to cancel\n");
+		region_running = true;
 		// For region selection, we need to wait for user input, not just screencopy completion
-		while (!done && wl_display_dispatch(state.display) != -1) {
-			// This will be set to true when user completes selection
-			// You'll need to implement the selection logic in your input handlers
+		while (region_running && wl_display_dispatch(state.display) != -1) {
+			// region_running will be set to false when user presses Escape or completes selection
 		}
+		done = true;
 	}
 	else {
 		// For full screen capture, wait for screencopy to complete

@@ -1,10 +1,13 @@
 #include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon.h>
+#include <linux/input-event-codes.h>
 
 #include "common.h"
 #include "wayland.h"
 #include "render.h"
 
 extern bool dryrun;
+extern bool region_running;
 
 void output_handle_geometry(void *data, struct wl_output *wl_output,
 		int32_t x, int32_t y, int32_t physical_width, int32_t physical_height,
@@ -106,12 +109,12 @@ void handle_global(void *data, struct wl_registry *registry,
 		state->compositor = wl_registry_bind(registry, name,
 			&wl_compositor_interface, 4);
 	}
-	// TODO: Add seat handling for input
-	// else if (strcmp(interface, wl_seat_interface.name) == 0) {
-	//     struct wl_seat *wl_seat =
-	//         wl_registry_bind(registry, name, &wl_seat_interface, 1);
-	//     create_seat(state, wl_seat);
-	// }
+	else if (strcmp(interface, wl_seat_interface.name) == 0) {
+		// Create a basic seat for input handling
+		struct wl_seat *wl_seat =
+			wl_registry_bind(registry, name, &wl_seat_interface, 1);
+		wl_seat_add_listener(wl_seat, &seat_listener, state);
+	}
 }
 
 void handle_global_remove(void *data, struct wl_registry *registry,
@@ -220,6 +223,64 @@ void send_frame(struct joutput *output) {
 
 const struct wl_callback_listener output_frame_listener = {
 	.done = output_frame_handle_done,
+};
+
+// Basic keyboard handling for region selection
+static void keyboard_handle_keymap(void *data, struct wl_keyboard *wl_keyboard,
+		const uint32_t format, const int32_t fd, const uint32_t size) {
+	// Basic keymap handling - we'll keep this simple for now
+}
+
+static void keyboard_handle_enter(void *data, struct wl_keyboard *wl_keyboard,
+		uint32_t serial, struct wl_surface *surface, struct wl_array *keys) {
+	// Handle keyboard focus
+}
+
+static void keyboard_handle_leave(void *data, struct wl_keyboard *wl_keyboard,
+		uint32_t serial, struct wl_surface *surface) {
+	// Handle keyboard focus loss
+}
+
+static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
+		const uint32_t serial, const uint32_t time, const uint32_t key,
+		const uint32_t key_state) {
+	// Handle key press/release
+	if (key_state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		// ESC key code is KEY_ESC (1)
+		if (key == KEY_ESC) {
+			printf("Escape pressed - exiting region selection\n");
+			region_running = false;
+		}
+	}
+}
+
+static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
+		const uint32_t serial, const uint32_t mods_depressed,
+		const uint32_t mods_latched, const uint32_t mods_locked,
+		const uint32_t group) {
+	// Handle modifier keys
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+	.keymap = keyboard_handle_keymap,
+	.enter = keyboard_handle_enter,
+	.leave = keyboard_handle_leave,
+	.key = keyboard_handle_key,
+	.modifiers = keyboard_handle_modifiers,
+};
+
+// Basic seat handling
+static void seat_handle_capabilities(void *data, struct wl_seat *wl_seat,
+		uint32_t capabilities) {
+	if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
+		struct wl_keyboard *keyboard = wl_seat_get_keyboard(wl_seat);
+		wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+	}
+	// TODO: Add pointer handling for mouse interaction
+}
+
+const struct wl_seat_listener seat_listener = {
+	.capabilities = seat_handle_capabilities,
 };
 
 void destroy_output(struct joutput *output) {
