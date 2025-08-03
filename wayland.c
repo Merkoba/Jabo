@@ -106,6 +106,12 @@ void handle_global(void *data, struct wl_registry *registry,
 		state->compositor = wl_registry_bind(registry, name,
 			&wl_compositor_interface, 4);
 	}
+	// TODO: Add seat handling for input
+	// else if (strcmp(interface, wl_seat_interface.name) == 0) {
+	//     struct wl_seat *wl_seat =
+	//         wl_registry_bind(registry, name, &wl_seat_interface, 1);
+	//     create_seat(state, wl_seat);
+	// }
 }
 
 void handle_global_remove(void *data, struct wl_registry *registry,

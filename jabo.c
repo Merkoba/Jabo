@@ -124,6 +124,8 @@ int main(int argc, char *argv[]) {
 
 	struct jstate state = {0};
 	wl_list_init(&state.outputs);
+	wl_list_init(&state.seats);
+	wl_list_init(&state.boxes);
 	state.display = wl_display_connect(NULL);
 	state.registry = wl_display_get_registry(state.display);
 	wl_registry_add_listener(state.registry, &registry_listener, &state);
@@ -166,6 +168,15 @@ int main(int argc, char *argv[]) {
 			zwlr_layer_surface_v1_add_listener(output->layer_surface,
 			&layer_surface_listener, output);
 
+			// Configure the layer surface to cover the entire screen
+			zwlr_layer_surface_v1_set_anchor(output->layer_surface,
+				ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+				ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+				ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
+				ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+			zwlr_layer_surface_v1_set_keyboard_interactivity(output->layer_surface, true);
+			zwlr_layer_surface_v1_set_exclusive_zone(output->layer_surface, -1);
+
 			wl_surface_commit(output->surface);
 		}
 
@@ -183,8 +194,18 @@ int main(int argc, char *argv[]) {
 
 	bool done = false;
 
-	while (!done && wl_display_dispatch(state.display) != -1) {
-		done = (state.n_done == n_pending);
+	if (region) {
+		// For region selection, we need to wait for user input, not just screencopy completion
+		while (!done && wl_display_dispatch(state.display) != -1) {
+			// This will be set to true when user completes selection
+			// You'll need to implement the selection logic in your input handlers
+		}
+	}
+	else {
+		// For full screen capture, wait for screencopy to complete
+		while (!done && wl_display_dispatch(state.display) != -1) {
+			done = (state.n_done == n_pending);
+		}
 	}
 
 	// Cleanup

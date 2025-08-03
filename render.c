@@ -49,42 +49,45 @@ void render(struct joutput *output) {
 
 	struct jseat *seat;
 
-	wl_list_for_each(seat, &state->seats, link) {
-		struct jselection *current_selection =
-			jseat_current_selection(seat);
+	// Check if seats list is initialized and not empty
+	if (!wl_list_empty(&state->seats)) {
+		wl_list_for_each(seat, &state->seats, link) {
+			struct jselection *current_selection =
+				jseat_current_selection(seat);
 
-		if (!current_selection->has_selection) {
-			continue;
-		}
+			if (!current_selection->has_selection) {
+				continue;
+			}
 
-		if (!box_intersect(&output->logical_geometry,
-			&current_selection->selection)) {
-			continue;
-		}
-		struct jbox b = current_selection->selection;
-		box_layout_to_output(&b, output);
+			if (!box_intersect(&output->logical_geometry,
+				&current_selection->selection)) {
+				continue;
+			}
+			struct jbox b = current_selection->selection;
+			box_layout_to_output(&b, output);
 
-		draw_rect(cairo, &b, state->colors.selection);
-		cairo_fill(cairo);
+			draw_rect(cairo, &b, state->colors.selection);
+			cairo_fill(cairo);
 
-		// Draw border
-		cairo_set_line_width(cairo, state->border_weight);
-		draw_rect(cairo, &b, state->colors.border);
-		cairo_stroke(cairo);
+			// Draw border
+			cairo_set_line_width(cairo, state->border_weight);
+			draw_rect(cairo, &b, state->colors.border);
+			cairo_stroke(cairo);
 
-		if (state->display_dimensions) {
-			cairo_select_font_face(cairo, state->font_family,
-					       CAIRO_FONT_SLANT_NORMAL,
-					       CAIRO_FONT_WEIGHT_NORMAL);
-			cairo_set_font_size(cairo, 14);
-			set_source_u32(cairo, state->colors.border);
-			// buffer of 12 can hold selections up to 99999x99999
-			char dimensions[12];
-			snprintf(dimensions, sizeof(dimensions), "%ix%i",
-				 b.width, b.height);
-			cairo_move_to(cairo, b.x + b.width + 10,
-				      b.y + b.height + 20);
-			cairo_show_text(cairo, dimensions);
+			if (state->display_dimensions) {
+				cairo_select_font_face(cairo, state->font_family,
+						       CAIRO_FONT_SLANT_NORMAL,
+						       CAIRO_FONT_WEIGHT_NORMAL);
+				cairo_set_font_size(cairo, 14);
+				set_source_u32(cairo, state->colors.border);
+				// buffer of 12 can hold selections up to 99999x99999
+				char dimensions[12];
+				snprintf(dimensions, sizeof(dimensions), "%ix%i",
+					 b.width, b.height);
+				cairo_move_to(cairo, b.x + b.width + 10,
+					      b.y + b.height + 20);
+				cairo_show_text(cairo, dimensions);
+			}
 		}
 	}
 }
