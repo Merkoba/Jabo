@@ -166,8 +166,15 @@ int main(int argc, char *argv[]) {
 			scale = output->logical_scale;
 		}
 
-		output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
-			state.screencopy_manager, with_cursor, output->wl_output);
+		if (!region) {
+			// Only start screencopy immediately for non-region captures
+			output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
+				state.screencopy_manager, with_cursor, output->wl_output);
+
+			zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
+				&screencopy_frame_listener, output);
+			++n_pending;
+		}
 
 		if (region) {
 			printf("Preparing overlay\n");
@@ -192,11 +199,6 @@ int main(int argc, char *argv[]) {
 			wl_surface_commit(output->surface);
 		}
 
-		zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
-			&screencopy_frame_listener, output);
-
-		++n_pending;
-
 		if (monitor != -1) {
 			break;
 		}
@@ -211,13 +213,35 @@ int main(int argc, char *argv[]) {
 		region_running = true;
 
 		// For region selection, we need to wait for user input, not just screencopy completion
+		int loop_count = 0;
 		while (region_running && wl_display_dispatch(state.display) != -1) {
+			loop_count++;
+			if (loop_count > 100) {
+				printf("Still in region selection loop...\n");
+				loop_count = 0;
+			}
 			// region_running will be set to false when user presses Escape or completes selection
 		}
+		printf("Exited region selection loop, region_running=%s\n", region_running ? "true" : "false");
 
 		// After region selection, trigger screencopy if selection was made
 		if (crop_width > 0 && crop_height > 0) {
 			printf("Selected region: %dx%d at (%d,%d)\n", crop_width, crop_height, crop_x, crop_y);
+
+			// Now start screencopy for the selected outputs
+			wl_list_for_each(output, &state.outputs, link) {
+				if ((monitor != -1) && ((output_idx + 1) != monitor)) {
+					continue;
+				}
+
+				output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
+					state.screencopy_manager, with_cursor, output->wl_output);
+
+				zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
+					&screencopy_frame_listener, output);
+				++n_pending;
+			}
+
 			// Continue to screencopy with the selected region
 			while (!done && wl_display_dispatch(state.display) != -1) {
 				done = (state.n_done == n_pending);

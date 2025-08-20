@@ -47,18 +47,28 @@ void output_handle_scale(void *data, struct wl_output *wl_output,
 	output->scale = factor;
 }
 
+void output_handle_name(void *data, struct wl_output *wl_output, const char *name) {
+	// Handle output name - not needed for our use case
+}
+
+void output_handle_description(void *data, struct wl_output *wl_output, const char *description) {
+	// Handle output description - not needed for our use case
+}
+
 const struct wl_output_listener output_listener = {
 	.geometry = output_handle_geometry,
 	.mode = output_handle_mode,
 	.done = output_handle_done,
 	.scale = output_handle_scale,
+	.name = output_handle_name,
+	.description = output_handle_description,
 };
 
 void layer_surface_handle_configure(void *data,
 		struct zwlr_layer_surface_v1 *surface,
 		uint32_t serial, uint32_t width, uint32_t height) {
 	struct joutput *output = data;
-	printf("Surface handle configure");
+	printf("Surface handle configure\n");
 
 	output->configured = true;
 	output->width = width;
@@ -161,8 +171,9 @@ void handle_global(void *data, struct wl_registry *registry,
 		wl_list_insert(&state->outputs, &output->link);
 	}
 	else if (strcmp(interface, zwlr_screencopy_manager_v1_interface.name) == 0) {
+		// Bind to version 1 to avoid protocol version mismatches
 		state->screencopy_manager = wl_registry_bind(registry, name,
-			&zwlr_screencopy_manager_v1_interface, version);
+			&zwlr_screencopy_manager_v1_interface, 1);
 	}
 	else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
 		state->layer_shell = wl_registry_bind(registry, name,
@@ -345,12 +356,18 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
 	// Handle modifier keys
 }
 
+static void keyboard_handle_repeat_info(void *data, struct wl_keyboard *wl_keyboard,
+		int32_t rate, int32_t delay) {
+	// Handle key repeat info - not needed for our use case
+}
+
 static const struct wl_keyboard_listener keyboard_listener = {
 	.keymap = keyboard_handle_keymap,
 	.enter = keyboard_handle_enter,
 	.leave = keyboard_handle_leave,
 	.key = keyboard_handle_key,
 	.modifiers = keyboard_handle_modifiers,
+	.repeat_info = keyboard_handle_repeat_info,
 };
 
 // Basic seat handling
@@ -371,8 +388,15 @@ static void seat_handle_capabilities(void *data, struct wl_seat *wl_seat,
 		seat->cursor_surface = wl_compositor_create_surface(seat->state->compositor);
 	}
 	// TODO: Add touch handling for touch interaction
-}const struct wl_seat_listener seat_listener = {
+}
+
+static void seat_handle_name(void *data, struct wl_seat *wl_seat, const char *name) {
+	// Handle seat name - not needed for our use case
+}
+
+const struct wl_seat_listener seat_listener = {
 	.capabilities = seat_handle_capabilities,
+	.name = seat_handle_name,
 };
 
 void destroy_output(struct joutput *output) {

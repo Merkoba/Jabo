@@ -270,10 +270,33 @@ static void pointer_handle_axis(void *data, struct wl_pointer *wl_pointer,
 	// Handle scroll wheel if needed
 }
 
+static void pointer_handle_frame(void *data, struct wl_pointer *wl_pointer) {
+	// Handle pointer frame - groups related events
+}
+
+static void pointer_handle_axis_source(void *data, struct wl_pointer *wl_pointer,
+		uint32_t axis_source) {
+	// Handle axis source info
+}
+
+static void pointer_handle_axis_stop(void *data, struct wl_pointer *wl_pointer,
+		uint32_t time, uint32_t axis) {
+	// Handle axis stop event
+}
+
+static void pointer_handle_axis_discrete(void *data, struct wl_pointer *wl_pointer,
+		uint32_t axis, int32_t discrete) {
+	// Handle discrete axis events
+}
+
 const struct wl_pointer_listener pointer_listener = {
 	.enter = pointer_handle_enter,
 	.leave = pointer_handle_leave,
 	.motion = pointer_handle_motion,
 	.button = pointer_handle_button,
 	.axis = pointer_handle_axis,
+	.frame = pointer_handle_frame,
+	.axis_source = pointer_handle_axis_source,
+	.axis_stop = pointer_handle_axis_stop,
+	.axis_discrete = pointer_handle_axis_discrete,
 };
