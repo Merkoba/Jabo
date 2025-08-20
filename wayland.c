@@ -241,7 +241,10 @@ void screencopy_frame_handle_ready(void *data,
 			output->frozen_buffer = output->buffer;
 			output->has_frozen_frame = true;
 			output->buffer = NULL; // Don't free it, we're storing it
-			printf("Stored frozen frame for output\n");
+			printf("Stored frozen frame for output (format: %d, %dx%d)\n", 
+				output->frozen_buffer->format, 
+				output->frozen_buffer->width, 
+				output->frozen_buffer->height);
 		} else {
 			// Normal capture - save the file
 			if (!dryrun) {

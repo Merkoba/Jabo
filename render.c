@@ -14,6 +14,25 @@ static void set_source_u32(cairo_t *cairo, uint32_t color) {
 		(color >> (0 * 8) & 0xFF) / 255.0);
 }
 
+static cairo_format_t wayland_format_to_cairo_format(enum wl_shm_format format) {
+	switch (format) {
+	case WL_SHM_FORMAT_ARGB8888:
+		return CAIRO_FORMAT_ARGB32;
+	case WL_SHM_FORMAT_XRGB8888:
+		return CAIRO_FORMAT_RGB24;
+	case WL_SHM_FORMAT_RGBA8888:
+		// Cairo doesn't have a direct RGBA format, we'll need to handle this differently
+		return CAIRO_FORMAT_ARGB32;
+	case WL_SHM_FORMAT_RGBX8888:
+		return CAIRO_FORMAT_RGB24;
+	case 0x34324258: // XB24 / WL_SHM_FORMAT_XBGR8888
+		return CAIRO_FORMAT_RGB24;
+	default:
+		// Default to RGB24 for unknown formats
+		return CAIRO_FORMAT_RGB24;
+	}
+}
+
 static void draw_rect(cairo_t *cairo, struct jbox *box, uint32_t color) {
 	set_source_u32(cairo, color);
 	cairo_rectangle(cairo, box->x, box->y,
@@ -35,10 +54,53 @@ void render(struct joutput *output) {
 
 	// If we have a frozen frame (region selection mode), display it as background
 	if (output->has_frozen_frame && output->frozen_buffer && output->frozen_buffer->data) {
+		// Get the proper Cairo format for the frozen buffer
+		cairo_format_t cairo_format = wayland_format_to_cairo_format(output->frozen_buffer->format);
+		
+		// For some formats, we might need to convert the pixel data
+		void *display_data = output->frozen_buffer->data;
+		bool need_conversion = false;
+		
+		// Check if we need to convert pixel formats
+		if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888 || 
+		    output->frozen_buffer->format == 0x34324258) { // XB24 / XBGR8888
+			need_conversion = true;
+		}
+		
+		if (need_conversion) {
+			// Convert pixel data for Cairo
+			int pixel_count = output->frozen_buffer->width * output->frozen_buffer->height;
+			uint32_t *src = (uint32_t *)output->frozen_buffer->data;
+			uint32_t *converted_data = malloc(pixel_count * 4);
+			
+			if (converted_data) {
+				for (int i = 0; i < pixel_count; i++) {
+					uint32_t pixel = src[i];
+					
+					if (output->frozen_buffer->format == 0x34324258) { // XB24 / XBGR8888
+						// Convert XBGR to XRGB (swap red and blue channels)
+						uint32_t x = (pixel >> 24) & 0xFF; // unused
+						uint32_t b = (pixel >> 16) & 0xFF; // blue
+						uint32_t g = (pixel >> 8) & 0xFF;  // green  
+						uint32_t r = pixel & 0xFF;         // red
+						converted_data[i] = (x << 24) | (r << 16) | (g << 8) | b;
+					} else if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888) {
+						// Convert RGBA to ARGB for Cairo
+						uint32_t r = (pixel >> 24) & 0xFF;
+						uint32_t g = (pixel >> 16) & 0xFF;
+						uint32_t b = (pixel >> 8) & 0xFF;
+						uint32_t a = pixel & 0xFF;
+						converted_data[i] = (a << 24) | (r << 16) | (g << 8) | b;
+					}
+				}
+				display_data = converted_data;
+			}
+		}
+		
 		// Create a surface from the frozen frame data
 		cairo_surface_t *frozen_surface = cairo_image_surface_create_for_data(
-			(unsigned char*)output->frozen_buffer->data,
-			CAIRO_FORMAT_ARGB32,
+			(unsigned char*)display_data,
+			cairo_format,
 			output->frozen_buffer->width,
 			output->frozen_buffer->height,
 			output->frozen_buffer->stride);
@@ -52,6 +114,11 @@ void render(struct joutput *output) {
 			// Fallback to background color if surface creation fails
 			set_source_u32(cairo, state->colors.background);
 			cairo_paint(cairo);
+		}
+		
+		// Clean up converted data if we allocated it
+		if (need_conversion && display_data != output->frozen_buffer->data) {
+			free(display_data);
 		}
 	} else {
 		// Normal background for non-region mode
