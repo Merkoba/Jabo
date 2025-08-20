@@ -60,32 +60,32 @@ void render(struct joutput *output) {
 	if (output->has_frozen_frame && output->frozen_buffer && output->frozen_buffer->data) {
 		// Get the proper Cairo format for the frozen buffer
 		cairo_format_t cairo_format = wayland_format_to_cairo_format(output->frozen_buffer->format);
-		
+
 		// For some formats, we might need to convert the pixel data
 		void *display_data = output->frozen_buffer->data;
 		bool need_conversion = false;
-		
+
 		// Check if we need to convert pixel formats
-		if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888 || 
+		if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888 ||
 		    output->frozen_buffer->format == 0x34324258) { // XB24 / XBGR8888
 			need_conversion = true;
 		}
-		
+
 		if (need_conversion) {
 			// Convert pixel data for Cairo
 			int pixel_count = output->frozen_buffer->width * output->frozen_buffer->height;
 			uint32_t *src = (uint32_t *)output->frozen_buffer->data;
 			uint32_t *converted_data = malloc(pixel_count * 4);
-			
+
 			if (converted_data) {
 				for (int i = 0; i < pixel_count; i++) {
 					uint32_t pixel = src[i];
-					
+
 					if (output->frozen_buffer->format == 0x34324258) { // XB24 / XBGR8888
 						// Convert XBGR to XRGB (swap red and blue channels)
 						uint32_t x = (pixel >> 24) & 0xFF; // unused
 						uint32_t b = (pixel >> 16) & 0xFF; // blue
-						uint32_t g = (pixel >> 8) & 0xFF;  // green  
+						uint32_t g = (pixel >> 8) & 0xFF;  // green
 						uint32_t r = pixel & 0xFF;         // red
 						converted_data[i] = (x << 24) | (r << 16) | (g << 8) | b;
 					} else if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888) {
@@ -101,10 +101,10 @@ void render(struct joutput *output) {
 				need_cleanup = true;
 			}
 		}
-		
+
 		// Store for later use
 		frozen_display_data = display_data;
-		
+
 		// Create a surface from the frozen frame data
 		cairo_surface_t *frozen_surface = cairo_image_surface_create_for_data(
 			(unsigned char*)display_data,
@@ -167,58 +167,58 @@ void render(struct joutput *output) {
 				// Draw the frozen frame content in the selection area with slight highlight
 				uint32_t *frozen_pixels = (uint32_t*)frozen_display_data;
 				int frozen_stride_pixels = output->frozen_buffer->stride / 4;
-				
+
 				// Calculate source coordinates in the frozen frame
 				int sel_x = current_selection->selection.x - output->logical_geometry.x;
 				int sel_y = current_selection->selection.y - output->logical_geometry.y;
-				
+
 				// Create a subsurface for the selection area
-				if (sel_x >= 0 && sel_y >= 0 && 
+				if (sel_x >= 0 && sel_y >= 0 &&
 				    sel_x < output->frozen_buffer->width &&
 				    sel_y < output->frozen_buffer->height) {
-					
+
 					// Calculate actual dimensions to copy (handle bounds)
 					int copy_width = min(b.width, output->frozen_buffer->width - sel_x);
 					int copy_height = min(b.height, output->frozen_buffer->height - sel_y);
-					
+
 					// Create selection surface data with slight highlight
 					uint32_t *selection_data = malloc(copy_width * copy_height * 4);
 					if (selection_data) {
 						for (int y = 0; y < copy_height; y++) {
 							for (int x = 0; x < copy_width; x++) {
-								if (sel_y + y < output->frozen_buffer->height && 
+								if (sel_y + y < output->frozen_buffer->height &&
 								    sel_x + x < output->frozen_buffer->width) {
 									uint32_t pixel = frozen_pixels[(sel_y + y) * frozen_stride_pixels + (sel_x + x)];
-									
+
 									// Add slight highlight by increasing brightness
 									uint32_t r = ((pixel >> 16) & 0xFF);
 									uint32_t g = ((pixel >> 8) & 0xFF);
 									uint32_t b = (pixel & 0xFF);
-									
+
 									// Increase brightness by 20%
 									r = min(255, r + (r * 20 / 100));
 									g = min(255, g + (g * 20 / 100));
 									b = min(255, b + (b * 20 / 100));
-									
+
 									selection_data[y * copy_width + x] = (0xFF << 24) | (r << 16) | (g << 8) | b;
 								}
 							}
 						}
-						
+
 						// Create surface and draw it
 						cairo_surface_t *selection_surface = cairo_image_surface_create_for_data(
 							(unsigned char*)selection_data,
 							CAIRO_FORMAT_RGB24,
 							copy_width, copy_height,
 							copy_width * 4);
-						
+
 						if (selection_surface) {
 							cairo_set_source_surface(cairo, selection_surface, b.x, b.y);
 							cairo_rectangle(cairo, b.x, b.y, copy_width, copy_height);
 							cairo_fill(cairo);
 							cairo_surface_destroy(selection_surface);
 						}
-						
+
 						free(selection_data);
 					}
 				}
@@ -249,7 +249,7 @@ void render(struct joutput *output) {
 			}
 		}
 	}
-	
+
 	// Clean up converted data if we allocated it
 	if (need_cleanup && frozen_display_data != output->frozen_buffer->data) {
 		free(frozen_display_data);
