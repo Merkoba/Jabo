@@ -173,6 +173,7 @@ int main(int argc, char *argv[]) {
 
 			zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
 				&screencopy_frame_listener, output);
+
 			++n_pending;
 		}
 
@@ -193,6 +194,7 @@ int main(int argc, char *argv[]) {
 				ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
 				ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
 				ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+
 			zwlr_layer_surface_v1_set_keyboard_interactivity(output->layer_surface, true);
 			zwlr_layer_surface_v1_set_exclusive_zone(output->layer_surface, -1);
 
@@ -214,14 +216,17 @@ int main(int argc, char *argv[]) {
 
 		// For region selection, we need to wait for user input, not just screencopy completion
 		int loop_count = 0;
+
 		while (region_running && wl_display_dispatch(state.display) != -1) {
 			loop_count++;
+
 			if (loop_count > 100) {
 				printf("Still in region selection loop...\n");
 				loop_count = 0;
 			}
 			// region_running will be set to false when user presses Escape or completes selection
 		}
+
 		printf("Exited region selection loop, region_running=%s\n", region_running ? "true" : "false");
 
 		// After region selection, trigger screencopy if selection was made
@@ -239,6 +244,7 @@ int main(int argc, char *argv[]) {
 
 				zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
 					&screencopy_frame_listener, output);
+
 				++n_pending;
 			}
 
