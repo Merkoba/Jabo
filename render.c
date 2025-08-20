@@ -52,6 +52,10 @@ void render(struct joutput *output) {
 	// Clear
 	cairo_set_operator(cairo, CAIRO_OPERATOR_SOURCE);
 
+	// Store the display data for later use in selection rendering
+	void *frozen_display_data = NULL;
+	bool need_cleanup = false;
+
 	// If we have a frozen frame (region selection mode), display it as background
 	if (output->has_frozen_frame && output->frozen_buffer && output->frozen_buffer->data) {
 		// Get the proper Cairo format for the frozen buffer
@@ -94,8 +98,12 @@ void render(struct joutput *output) {
 					}
 				}
 				display_data = converted_data;
+				need_cleanup = true;
 			}
 		}
+		
+		// Store for later use
+		frozen_display_data = display_data;
 		
 		// Create a surface from the frozen frame data
 		cairo_surface_t *frozen_surface = cairo_image_surface_create_for_data(
@@ -114,11 +122,6 @@ void render(struct joutput *output) {
 			// Fallback to background color if surface creation fails
 			set_source_u32(cairo, state->colors.background);
 			cairo_paint(cairo);
-		}
-		
-		// Clean up converted data if we allocated it
-		if (need_conversion && display_data != output->frozen_buffer->data) {
-			free(display_data);
 		}
 	} else {
 		// Normal background for non-region mode
@@ -158,8 +161,72 @@ void render(struct joutput *output) {
 			struct jbox b = current_selection->selection;
 			box_layout_to_output(&b, output);
 
-			draw_rect(cairo, &b, state->colors.selection);
-			cairo_fill(cairo);
+			// If we have frozen frame data, render the frozen content in the selection area
+			// but make it slightly highlighted to show it's selected
+			if (frozen_display_data && output->frozen_buffer) {
+				// Draw the frozen frame content in the selection area with slight highlight
+				uint32_t *frozen_pixels = (uint32_t*)frozen_display_data;
+				int frozen_stride_pixels = output->frozen_buffer->stride / 4;
+				
+				// Calculate source coordinates in the frozen frame
+				int sel_x = current_selection->selection.x - output->logical_geometry.x;
+				int sel_y = current_selection->selection.y - output->logical_geometry.y;
+				
+				// Create a subsurface for the selection area
+				if (sel_x >= 0 && sel_y >= 0 && 
+				    sel_x < output->frozen_buffer->width &&
+				    sel_y < output->frozen_buffer->height) {
+					
+					// Calculate actual dimensions to copy (handle bounds)
+					int copy_width = min(b.width, output->frozen_buffer->width - sel_x);
+					int copy_height = min(b.height, output->frozen_buffer->height - sel_y);
+					
+					// Create selection surface data with slight highlight
+					uint32_t *selection_data = malloc(copy_width * copy_height * 4);
+					if (selection_data) {
+						for (int y = 0; y < copy_height; y++) {
+							for (int x = 0; x < copy_width; x++) {
+								if (sel_y + y < output->frozen_buffer->height && 
+								    sel_x + x < output->frozen_buffer->width) {
+									uint32_t pixel = frozen_pixels[(sel_y + y) * frozen_stride_pixels + (sel_x + x)];
+									
+									// Add slight highlight by increasing brightness
+									uint32_t r = ((pixel >> 16) & 0xFF);
+									uint32_t g = ((pixel >> 8) & 0xFF);
+									uint32_t b = (pixel & 0xFF);
+									
+									// Increase brightness by 20%
+									r = min(255, r + (r * 20 / 100));
+									g = min(255, g + (g * 20 / 100));
+									b = min(255, b + (b * 20 / 100));
+									
+									selection_data[y * copy_width + x] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+								}
+							}
+						}
+						
+						// Create surface and draw it
+						cairo_surface_t *selection_surface = cairo_image_surface_create_for_data(
+							(unsigned char*)selection_data,
+							CAIRO_FORMAT_RGB24,
+							copy_width, copy_height,
+							copy_width * 4);
+						
+						if (selection_surface) {
+							cairo_set_source_surface(cairo, selection_surface, b.x, b.y);
+							cairo_rectangle(cairo, b.x, b.y, copy_width, copy_height);
+							cairo_fill(cairo);
+							cairo_surface_destroy(selection_surface);
+						}
+						
+						free(selection_data);
+					}
+				}
+			} else {
+				// Fallback: fill with selection color
+				draw_rect(cairo, &b, state->colors.selection);
+				cairo_fill(cairo);
+			}
 
 			// Draw border
 			cairo_set_line_width(cairo, state->border_weight);
@@ -181,5 +248,10 @@ void render(struct joutput *output) {
 				cairo_show_text(cairo, dimensions);
 			}
 		}
+	}
+	
+	// Clean up converted data if we allocated it
+	if (need_cleanup && frozen_display_data != output->frozen_buffer->data) {
+		free(frozen_display_data);
 	}
 }
