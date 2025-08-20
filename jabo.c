@@ -233,22 +233,46 @@ int main(int argc, char *argv[]) {
 		if (crop_width > 0 && crop_height > 0) {
 			printf("Selected region: %dx%d at (%d,%d)\n", crop_width, crop_height, crop_x, crop_y);
 
-			// Now start screencopy for the selected outputs
+			// Find the output where the selection was made (largest intersection)
+			struct joutput *selected_output = NULL;
+			int best_area = 0;
+			struct jbox sel_box = { .x = crop_x, .y = crop_y, .width = crop_width, .height = crop_height };
+
 			wl_list_for_each(output, &state.outputs, link) {
-				if ((monitor != -1) && ((output_idx + 1) != monitor)) {
-					continue;
+				int ox1 = output->logical_geometry.x;
+				int oy1 = output->logical_geometry.y;
+				int ox2 = ox1 + output->logical_geometry.width;
+				int oy2 = oy1 + output->logical_geometry.height;
+				int sx1 = sel_box.x;
+				int sy1 = sel_box.y;
+				int sx2 = sx1 + sel_box.width;
+				int sy2 = sy1 + sel_box.height;
+				int ix1 = max(ox1, sx1);
+				int iy1 = max(oy1, sy1);
+				int ix2 = min(ox2, sx2);
+				int iy2 = min(oy2, sy2);
+				if (ix2 > ix1 && iy2 > iy1) {
+					int area = (ix2 - ix1) * (iy2 - iy1);
+					if (area > best_area) {
+						best_area = area;
+						selected_output = output;
+					}
 				}
-
-				output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
-					state.screencopy_manager, with_cursor, output->wl_output);
-
-				zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
-					&screencopy_frame_listener, output);
-
-				++n_pending;
 			}
 
-			// Continue to screencopy with the selected region
+			if (!selected_output) {
+				fprintf(stderr, "Could not determine output for selected region; aborting.\n");
+				return EXIT_FAILURE;
+			}
+
+			// Start screencopy only for the selected output
+			output = selected_output;
+			output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
+				state.screencopy_manager, with_cursor, output->wl_output);
+			zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
+				&screencopy_frame_listener, output);
+			n_pending = 1; // exactly one frame expected
+
 			while (!done && wl_display_dispatch(state.display) != -1) {
 				done = (state.n_done == n_pending);
 			}
