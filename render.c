@@ -88,7 +88,8 @@ void render(struct joutput *output) {
 						uint32_t g = (pixel >> 8) & 0xFF;  // green
 						uint32_t r = pixel & 0xFF;         // red
 						converted_data[i] = (x << 24) | (r << 16) | (g << 8) | b;
-					} else if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888) {
+					}
+					else if (output->frozen_buffer->format == WL_SHM_FORMAT_RGBA8888) {
 						// Convert RGBA to ARGB for Cairo
 						uint32_t r = (pixel >> 24) & 0xFF;
 						uint32_t g = (pixel >> 16) & 0xFF;
@@ -97,6 +98,7 @@ void render(struct joutput *output) {
 						converted_data[i] = (a << 24) | (r << 16) | (g << 8) | b;
 					}
 				}
+
 				display_data = converted_data;
 				need_cleanup = true;
 			}
@@ -118,12 +120,14 @@ void render(struct joutput *output) {
 			cairo_set_source_surface(cairo, frozen_surface, 0, 0);
 			cairo_paint(cairo);
 			cairo_surface_destroy(frozen_surface);
-		} else {
+		}
+		else {
 			// Fallback to background color if surface creation fails
 			set_source_u32(cairo, state->colors.background);
 			cairo_paint(cairo);
 		}
-	} else {
+	}
+	else {
 		// Normal background for non-region mode
 		set_source_u32(cairo, state->colors.background);
 		cairo_paint(cairo);
@@ -158,6 +162,7 @@ void render(struct joutput *output) {
 				&current_selection->selection)) {
 				continue;
 			}
+
 			struct jbox b = current_selection->selection;
 			box_layout_to_output(&b, output);
 
@@ -237,14 +242,20 @@ void render(struct joutput *output) {
 				cairo_select_font_face(cairo, state->font_family,
 						       CAIRO_FONT_SLANT_NORMAL,
 						       CAIRO_FONT_WEIGHT_NORMAL);
+
 				cairo_set_font_size(cairo, 14);
+
 				set_source_u32(cairo, state->colors.border);
+
 				// buffer of 12 can hold selections up to 99999x99999
 				char dimensions[12];
+
 				snprintf(dimensions, sizeof(dimensions), "%ix%i",
 					 b.width, b.height);
+
 				cairo_move_to(cairo, b.x + b.width + 10,
 					      b.y + b.height + 20);
+
 				cairo_show_text(cairo, dimensions);
 			}
 		}

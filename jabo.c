@@ -306,6 +306,7 @@ int main(int argc, char *argv[]) {
 					zwlr_layer_surface_v1_destroy(output->layer_surface);
 					output->layer_surface = NULL;
 				}
+
 				if (output->surface) {
 					wl_surface_destroy(output->surface);
 					output->surface = NULL;
@@ -333,8 +334,10 @@ int main(int argc, char *argv[]) {
 				int iy1 = max(oy1, sy1);
 				int ix2 = min(ox2, sx2);
 				int iy2 = min(oy2, sy2);
+
 				if (ix2 > ix1 && iy2 > iy1) {
 					int area = (ix2 - ix1) * (iy2 - iy1);
+
 					if (area > best_area) {
 						best_area = area;
 						selected_output = output;
@@ -352,8 +355,10 @@ int main(int argc, char *argv[]) {
 				printf("Saving from frozen buffer...\n");
 				save_frozen_file(selected_output);
 			}
+
 			done = true;
-		} else {
+		}
+		else {
 			printf("No region selected, exiting\n");
 			done = true;
 		}

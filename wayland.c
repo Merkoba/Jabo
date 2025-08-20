@@ -78,8 +78,10 @@ void layer_surface_handle_configure(void *data,
 	// Initialize cursor theme if not already done
 	if (!output->cursor_theme) {
 		output->cursor_theme = wl_cursor_theme_load(NULL, 24 * output->scale, output->state->shm);
+
 		if (output->cursor_theme) {
 			struct wl_cursor *cursor = wl_cursor_theme_get_cursor(output->cursor_theme, "crosshair");
+
 			if (cursor && cursor->image_count > 0) {
 				output->cursor_image = cursor->images[0];
 			}
@@ -241,6 +243,7 @@ void screencopy_frame_handle_ready(void *data,
 			output->frozen_buffer = output->buffer;
 			output->has_frozen_frame = true;
 			output->buffer = NULL; // Don't free it, we're storing it
+
 			printf("Stored frozen frame for output (format: %d, %dx%d)\n",
 				output->frozen_buffer->format,
 				output->frozen_buffer->width,
@@ -300,7 +303,6 @@ void send_frame(struct joutput *output) {
 
 	cairo_identity_matrix(output->current_buffer->cairo);
 	cairo_scale(output->current_buffer->cairo, output->scale, output->scale);
-
 	render(output);
 
 	output->frame_callback = wl_surface_frame(output->surface);
@@ -326,19 +328,24 @@ static void keyboard_handle_keymap(void *data, struct wl_keyboard *wl_keyboard,
 
 	if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
 		char *keymap_string = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+
 		if (keymap_string != MAP_FAILED) {
 			struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+
 			if (context) {
 				seat->xkb_keymap = xkb_keymap_new_from_string(context, keymap_string,
 					XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+
 				if (seat->xkb_keymap) {
 					seat->xkb_state = xkb_state_new(seat->xkb_keymap);
 				}
+
 				xkb_context_unref(context);
 			}
 			munmap(keymap_string, size);
 		}
 	}
+
 	close(fd);
 }
 
@@ -362,7 +369,9 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
 			region_running = false;
 		}
 	}
-}static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
+}
+
+static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
 		const uint32_t serial, const uint32_t mods_depressed,
 		const uint32_t mods_latched, const uint32_t mods_locked,
 		const uint32_t group) {
