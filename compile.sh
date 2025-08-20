@@ -20,7 +20,7 @@ gcc -o "$1" \
   protocols/generated/cursor-shape-v1-protocol.c \
   protocols/generated/tablet-unstable-v2-protocol.c \
   -lwayland-client -lm $(pkg-config --cflags --libs pixman-1) \
-  -lpng -ljpeg -lcairo -lwayland-cursor &&
+  -lpng -ljpeg -lcairo -lwayland-cursor -lxkbcommon &&
 
 if [ "$1" = "jabo" ]; then
   mv jabo /home/yo/path/jabo

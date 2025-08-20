@@ -1,4 +1,16 @@
 #include "overlay.h"
+#include <xkbcommon/xkbcommon.h>
+
+static bool in_box(const struct jbox *box, int32_t x, int32_t y) {
+	return box->x <= x
+		&& box->x + box->width > x
+		&& box->y <= y
+		&& box->y + box->height > y;
+}
+
+static int32_t box_size(const struct jbox *box) {
+	return box->width * box->height;
+}
 
 static struct joutput *output_from_surface(struct jstate *state,
 	struct wl_surface *surface) {
@@ -152,9 +164,18 @@ static void handle_selection_end(struct jseat *seat,
 
 	if (current_selection->has_selection) {
 		state->result = current_selection->selection;
+
+		// Update global crop variables
+		extern int crop_x, crop_y, crop_width, crop_height;
+		crop_x = current_selection->selection.x;
+		crop_y = current_selection->selection.y;
+		crop_width = current_selection->selection.width;
+		crop_height = current_selection->selection.height;
 	}
 
 	state->running = false;
+	extern bool region_running;
+	region_running = false;
 }
 
 static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
@@ -223,17 +244,6 @@ static void move_seat(struct jseat *seat, wl_fixed_t surface_x,
 	current_selection->y = y;
 }
 
-static bool in_box(const struct jbox *box, int32_t x, int32_t y) {
-	return box->x <= x
-		&& box->x + box->width > x
-		&& box->y <= y
-		&& box->y + box->height > y;
-}
-
-static int32_t box_size(const struct jbox *box) {
-	return box->width * box->height;
-}
-
 static void seat_update_selection(struct jseat *seat) {
 	seat->pointer_selection.has_selection = false;
 
@@ -254,3 +264,16 @@ static void seat_update_selection(struct jseat *seat) {
 		}
 	}
 }
+
+static void pointer_handle_axis(void *data, struct wl_pointer *wl_pointer,
+		uint32_t time, uint32_t axis, wl_fixed_t value) {
+	// Handle scroll wheel if needed
+}
+
+const struct wl_pointer_listener pointer_listener = {
+	.enter = pointer_handle_enter,
+	.leave = pointer_handle_leave,
+	.motion = pointer_handle_motion,
+	.button = pointer_handle_button,
+	.axis = pointer_handle_axis,
+};

@@ -1,5 +1,5 @@
-#ifndef WAYLAND_H
-#define WAYLAND_H
+#ifndef UTILS_H
+#define UTILS_H
 
 #include <pixman.h>
 #include "buffer.h"
@@ -9,4 +9,4 @@
 
 void save_file(struct joutput *output);
 
-#endif // WAYLAND_H
+#endif // UTILS_H

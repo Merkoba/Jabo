@@ -1,13 +1,20 @@
 #include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
 #include <linux/input-event-codes.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "common.h"
 #include "wayland.h"
 #include "render.h"
+#include "overlay.h"
+#include "utils.h"
 
 extern bool dryrun;
 extern bool region_running;
+
+// Include pointer listener from overlay.c
+extern const struct wl_pointer_listener pointer_listener;
 
 void output_handle_geometry(void *data, struct wl_output *wl_output,
 		int32_t x, int32_t y, int32_t physical_width, int32_t physical_height,
@@ -57,6 +64,17 @@ void layer_surface_handle_configure(void *data,
 	output->width = width;
 	output->height = height;
 
+	// Initialize cursor theme if not already done
+	if (!output->cursor_theme) {
+		output->cursor_theme = wl_cursor_theme_load(NULL, 24 * output->scale, output->state->shm);
+		if (output->cursor_theme) {
+			struct wl_cursor *cursor = wl_cursor_theme_get_cursor(output->cursor_theme, "crosshair");
+			if (cursor && cursor->image_count > 0) {
+				output->cursor_image = cursor->images[0];
+			}
+		}
+	}
+
 	zwlr_layer_surface_v1_ack_configure(surface, serial);
 	send_frame(output);
 }
@@ -70,6 +88,43 @@ static void layer_surface_handle_closed(void *data,
 const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
 	.configure = layer_surface_handle_configure,
 	.closed = layer_surface_handle_closed,
+};
+
+// XDG Output handling for logical geometry
+static void xdg_output_handle_logical_position(void *data,
+		struct zxdg_output_v1 *xdg_output, int32_t x, int32_t y) {
+	struct joutput *output = data;
+	output->logical_geometry.x = x;
+	output->logical_geometry.y = y;
+}
+
+static void xdg_output_handle_logical_size(void *data,
+		struct zxdg_output_v1 *xdg_output, int32_t width, int32_t height) {
+	struct joutput *output = data;
+	output->logical_geometry.width = width;
+	output->logical_geometry.height = height;
+}
+
+static void xdg_output_handle_done(void *data, struct zxdg_output_v1 *xdg_output) {
+	// No additional work needed
+}
+
+static void xdg_output_handle_name(void *data, struct zxdg_output_v1 *xdg_output, const char *name) {
+	struct joutput *output = data;
+	free(output->logical_geometry.label);
+	output->logical_geometry.label = strdup(name);
+}
+
+static void xdg_output_handle_description(void *data, struct zxdg_output_v1 *xdg_output, const char *description) {
+	// Not needed for our use case
+}
+
+static const struct zxdg_output_v1_listener xdg_output_listener = {
+	.logical_position = xdg_output_handle_logical_position,
+	.logical_size = xdg_output_handle_logical_size,
+	.done = xdg_output_handle_done,
+	.name = xdg_output_handle_name,
+	.description = xdg_output_handle_description,
 };
 
 void handle_global(void *data, struct wl_registry *registry,
@@ -92,28 +147,42 @@ void handle_global(void *data, struct wl_registry *registry,
 		output->scale = 1;
 
 		output->wl_output =  wl_registry_bind(registry, name,
-			&wl_output_interface, 3);
+			&wl_output_interface, version);
 
 		wl_output_add_listener(output->wl_output, &output_listener, output);
+
+		// Set up XDG output for logical geometry
+		if (state->xdg_output_manager) {
+			output->xdg_output = zxdg_output_manager_v1_get_xdg_output(
+				state->xdg_output_manager, output->wl_output);
+			zxdg_output_v1_add_listener(output->xdg_output, &xdg_output_listener, output);
+		}
+
 		wl_list_insert(&state->outputs, &output->link);
 	}
 	else if (strcmp(interface, zwlr_screencopy_manager_v1_interface.name) == 0) {
 		state->screencopy_manager = wl_registry_bind(registry, name,
-			&zwlr_screencopy_manager_v1_interface, 1);
+			&zwlr_screencopy_manager_v1_interface, version);
 	}
 	else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
 		state->layer_shell = wl_registry_bind(registry, name,
-			&zwlr_layer_shell_v1_interface, 1);
+			&zwlr_layer_shell_v1_interface, version);
 	}
 	else if (strcmp(interface, wl_compositor_interface.name) == 0) {
 		state->compositor = wl_registry_bind(registry, name,
-			&wl_compositor_interface, 4);
+			&wl_compositor_interface, version);
 	}
 	else if (strcmp(interface, wl_seat_interface.name) == 0) {
 		// Create a basic seat for input handling
-		struct wl_seat *wl_seat =
-			wl_registry_bind(registry, name, &wl_seat_interface, 1);
-		wl_seat_add_listener(wl_seat, &seat_listener, state);
+		struct jseat *seat = calloc(1, sizeof(struct jseat));
+		seat->state = state;
+		seat->wl_seat = wl_registry_bind(registry, name, &wl_seat_interface, 7);
+		wl_seat_add_listener(seat->wl_seat, &seat_listener, seat);
+		wl_list_insert(&state->seats, &seat->link);
+	}
+	else if (strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+		state->cursor_shape_manager = wl_registry_bind(registry, name,
+			&wp_cursor_shape_manager_v1_interface, version);
 	}
 }
 
@@ -159,9 +228,10 @@ void screencopy_frame_handle_ready(void *data,
 			save_file(output);
 		}
 	}
-}
 
-void screencopy_frame_handle_failed(void *data,
+	zwlr_screencopy_frame_v1_destroy(frame);
+	output->screencopy_frame = NULL;
+}void screencopy_frame_handle_failed(void *data,
 		struct zwlr_screencopy_frame_v1 *frame) {
 	struct joutput *output = data;
 	exit(EXIT_FAILURE);
@@ -228,7 +298,24 @@ const struct wl_callback_listener output_frame_listener = {
 // Basic keyboard handling for region selection
 static void keyboard_handle_keymap(void *data, struct wl_keyboard *wl_keyboard,
 		const uint32_t format, const int32_t fd, const uint32_t size) {
-	// Basic keymap handling - we'll keep this simple for now
+	struct jseat *seat = data;
+
+	if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+		char *keymap_string = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+		if (keymap_string != MAP_FAILED) {
+			struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+			if (context) {
+				seat->xkb_keymap = xkb_keymap_new_from_string(context, keymap_string,
+					XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+				if (seat->xkb_keymap) {
+					seat->xkb_state = xkb_state_new(seat->xkb_keymap);
+				}
+				xkb_context_unref(context);
+			}
+			munmap(keymap_string, size);
+		}
+	}
+	close(fd);
 }
 
 static void keyboard_handle_enter(void *data, struct wl_keyboard *wl_keyboard,
@@ -246,15 +333,12 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
 		const uint32_t key_state) {
 	// Handle key press/release
 	if (key_state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		// ESC key code is KEY_ESC (1)
 		if (key == KEY_ESC) {
-			printf("Escape pressed - exiting region selection\n");
+			extern bool region_running;
 			region_running = false;
 		}
 	}
-}
-
-static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
+}static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
 		const uint32_t serial, const uint32_t mods_depressed,
 		const uint32_t mods_latched, const uint32_t mods_locked,
 		const uint32_t group) {
@@ -272,14 +356,22 @@ static const struct wl_keyboard_listener keyboard_listener = {
 // Basic seat handling
 static void seat_handle_capabilities(void *data, struct wl_seat *wl_seat,
 		uint32_t capabilities) {
-	if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
-		struct wl_keyboard *keyboard = wl_seat_get_keyboard(wl_seat);
-		wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
-	}
-	// TODO: Add pointer handling for mouse interaction
-}
+	struct jseat *seat = data;
 
-const struct wl_seat_listener seat_listener = {
+	if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
+		seat->wl_keyboard = wl_seat_get_keyboard(wl_seat);
+		wl_keyboard_add_listener(seat->wl_keyboard, &keyboard_listener, seat);
+	}
+
+	if (capabilities & WL_SEAT_CAPABILITY_POINTER) {
+		seat->wl_pointer = wl_seat_get_pointer(wl_seat);
+		wl_pointer_add_listener(seat->wl_pointer, &pointer_listener, seat);
+
+		// Create cursor surface
+		seat->cursor_surface = wl_compositor_create_surface(seat->state->compositor);
+	}
+	// TODO: Add touch handling for touch interaction
+}const struct wl_seat_listener seat_listener = {
 	.capabilities = seat_handle_capabilities,
 };
 
@@ -296,13 +388,17 @@ void destroy_output(struct joutput *output) {
 		wl_cursor_theme_destroy(output->cursor_theme);
 	}
 
-	zwlr_layer_surface_v1_destroy(output->layer_surface);
+	if (output->layer_surface) {
+		zwlr_layer_surface_v1_destroy(output->layer_surface);
+	}
 
 	if (output->xdg_output) {
 		zxdg_output_v1_destroy(output->xdg_output);
 	}
 
-	wl_surface_destroy(output->surface);
+	if (output->surface) {
+		wl_surface_destroy(output->surface);
+	}
 
 	if (output->frame_callback) {
 		wl_callback_destroy(output->frame_callback);

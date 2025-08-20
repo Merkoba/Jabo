@@ -5,6 +5,7 @@
 #include "protocols/generated/wlr-screencopy-unstable-v1-client-protocol.h"
 #include "protocols/generated/wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "protocols/generated/xdg-output-unstable-v1-client-protocol.h"
+#include "protocols/generated/cursor-shape-v1-client-protocol.h"
 #include "structs.h"
 #include "buffer.h"
 

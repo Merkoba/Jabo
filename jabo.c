@@ -127,6 +127,17 @@ int main(int argc, char *argv[]) {
 	wl_list_init(&state.outputs);
 	wl_list_init(&state.seats);
 	wl_list_init(&state.boxes);
+
+	// Initialize colors for overlay
+	state.colors.background = 0x40404040;  // Semi-transparent dark
+	state.colors.border = 0xFF0000FF;      // Red border
+	state.colors.selection = 0x80008080;   // Semi-transparent selection
+	state.colors.choice = 0x80808080;      // Gray for choice boxes
+	state.border_weight = 2;
+	state.font_family = "sans-serif";
+	state.display_dimensions = true;
+	state.running = true;
+
 	state.display = wl_display_connect(NULL);
 	state.registry = wl_display_get_registry(state.display);
 	wl_registry_add_listener(state.registry, &registry_listener, &state);
@@ -198,11 +209,23 @@ int main(int argc, char *argv[]) {
 	if (region) {
 		printf("Region selection mode - Press Escape to cancel\n");
 		region_running = true;
+
 		// For region selection, we need to wait for user input, not just screencopy completion
 		while (region_running && wl_display_dispatch(state.display) != -1) {
 			// region_running will be set to false when user presses Escape or completes selection
 		}
-		done = true;
+
+		// After region selection, trigger screencopy if selection was made
+		if (crop_width > 0 && crop_height > 0) {
+			printf("Selected region: %dx%d at (%d,%d)\n", crop_width, crop_height, crop_x, crop_y);
+			// Continue to screencopy with the selected region
+			while (!done && wl_display_dispatch(state.display) != -1) {
+				done = (state.n_done == n_pending);
+			}
+		} else {
+			printf("No region selected, exiting\n");
+			done = true;
+		}
 	}
 	else {
 		// For full screen capture, wait for screencopy to complete
