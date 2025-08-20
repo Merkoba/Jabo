@@ -12,6 +12,7 @@
 
 extern bool dryrun;
 extern bool region_running;
+extern bool freeze_mode;
 
 // Include pointer listener from overlay.c
 extern const struct wl_pointer_listener pointer_listener;
@@ -235,8 +236,17 @@ void screencopy_frame_handle_ready(void *data,
 	++output->state->n_done;
 
 	if (output->buffer && output->buffer->data) {
-		if (!dryrun) {
-			save_file(output);
+		if (freeze_mode) {
+			// Store as frozen frame for region selection
+			output->frozen_buffer = output->buffer;
+			output->has_frozen_frame = true;
+			output->buffer = NULL; // Don't free it, we're storing it
+			printf("Stored frozen frame for output\n");
+		} else {
+			// Normal capture - save the file
+			if (!dryrun) {
+				save_file(output);
+			}
 		}
 	}
 

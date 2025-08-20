@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "pool-buffer.h"
+#include "buffer.h"
 #include "render.h"
 #include "structs.h"
 
@@ -31,8 +32,32 @@ void render(struct joutput *output) {
 
 	// Clear
 	cairo_set_operator(cairo, CAIRO_OPERATOR_SOURCE);
-	set_source_u32(cairo, state->colors.background);
-	cairo_paint(cairo);
+
+	// If we have a frozen frame (region selection mode), display it as background
+	if (output->has_frozen_frame && output->frozen_buffer && output->frozen_buffer->data) {
+		// Create a surface from the frozen frame data
+		cairo_surface_t *frozen_surface = cairo_image_surface_create_for_data(
+			(unsigned char*)output->frozen_buffer->data,
+			CAIRO_FORMAT_ARGB32,
+			output->frozen_buffer->width,
+			output->frozen_buffer->height,
+			output->frozen_buffer->stride);
+
+		if (frozen_surface) {
+			// Draw the frozen frame
+			cairo_set_source_surface(cairo, frozen_surface, 0, 0);
+			cairo_paint(cairo);
+			cairo_surface_destroy(frozen_surface);
+		} else {
+			// Fallback to background color if surface creation fails
+			set_source_u32(cairo, state->colors.background);
+			cairo_paint(cairo);
+		}
+	} else {
+		// Normal background for non-region mode
+		set_source_u32(cairo, state->colors.background);
+		cairo_paint(cairo);
+	}
 
 	// Draw option boxes from input
 	struct jbox *choice_box;

@@ -79,6 +79,9 @@ struct joutput {
     struct wl_callback *frame_callback;
     struct wl_cursor_theme *cursor_theme;
     struct wl_cursor_image *cursor_image;
+    // Frozen frame for region selection
+    struct jbuffer *frozen_buffer;
+    bool has_frozen_frame;
 };
 
 struct jselection {

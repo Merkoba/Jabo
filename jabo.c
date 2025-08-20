@@ -2,6 +2,7 @@
 #include "version.h"
 #include "wayland.h"
 #include "buffer.h"
+#include "utils.h"
 
 long monitor = -1;
 char *last_path = NULL;
@@ -12,6 +13,7 @@ char *format = "png";
 bool region = false;
 bool dryrun = false;
 bool region_running = true;
+bool freeze_mode = false;  // Track if we're capturing for freeze
 
 bool get_arguments(int argc, char *argv[]) {
 	extern const char *version;
@@ -177,8 +179,73 @@ int main(int argc, char *argv[]) {
 			++n_pending;
 		}
 
-		if (region) {
-			printf("Preparing overlay\n");
+		if (monitor != -1) {
+			break;
+		}
+
+		output_idx++;
+	}
+
+	if (region) {
+		printf("Region selection mode - capturing initial frame\n");
+		freeze_mode = true;
+		output_idx = 0;
+
+		// First, capture all outputs to freeze them
+		wl_list_for_each(output, &state.outputs, link) {
+			if ((monitor != -1) && ((output_idx + 1) != monitor)) {
+				output_idx++;
+				continue;
+			}
+
+			if ((geometry != NULL) && !intersect_box(geometry, &output->logical_geometry)) {
+				output_idx++;
+				continue;
+			}
+
+			// Capture for freezing
+			output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
+				state.screencopy_manager, with_cursor, output->wl_output);
+
+			zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
+				&screencopy_frame_listener, output);
+
+			++n_pending;
+
+			if (monitor != -1) {
+				break;
+			}
+
+			output_idx++;
+		}
+
+		// Wait for all freeze captures to complete
+		printf("Waiting for freeze captures to complete...\n");
+		while (state.n_done < n_pending && wl_display_dispatch(state.display) != -1) {
+			// Wait for freeze captures
+		}
+
+		printf("Freeze captures completed, setting up overlay\n");
+		freeze_mode = false;
+
+		// Reset state for overlay
+		state.n_done = 0;
+		n_pending = 0;
+		output_idx = 0;
+
+		// Now set up overlay surfaces
+		wl_list_for_each(output, &state.outputs, link) {
+			if ((monitor != -1) && ((output_idx + 1) != monitor)) {
+				output_idx++;
+				continue;
+			}
+
+			if ((geometry != NULL) && !intersect_box(geometry, &output->logical_geometry)) {
+				output_idx++;
+				continue;
+			}
+
+			printf("Preparing overlay for output\n");
 			output->surface = wl_compositor_create_surface(state.compositor);
 
 			output->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
@@ -199,13 +266,13 @@ int main(int argc, char *argv[]) {
 			zwlr_layer_surface_v1_set_exclusive_zone(output->layer_surface, -1);
 
 			wl_surface_commit(output->surface);
-		}
 
-		if (monitor != -1) {
-			break;
-		}
+			if (monitor != -1) {
+				break;
+			}
 
-		output_idx++;
+			output_idx++;
+		}
 	}
 
 	bool done = false;
@@ -280,17 +347,12 @@ int main(int argc, char *argv[]) {
 				return EXIT_FAILURE;
 			}
 
-			// Start screencopy only for the selected output
-			output = selected_output;
-			output->screencopy_frame = zwlr_screencopy_manager_v1_capture_output(
-				state.screencopy_manager, with_cursor, output->wl_output);
-			zwlr_screencopy_frame_v1_add_listener(output->screencopy_frame,
-				&screencopy_frame_listener, output);
-			n_pending = 1; // exactly one frame expected
-
-			while (!done && wl_display_dispatch(state.display) != -1) {
-				done = (state.n_done == n_pending);
+			// Save from frozen buffer instead of capturing again
+			if (!dryrun) {
+				printf("Saving from frozen buffer...\n");
+				save_frozen_file(selected_output);
 			}
+			done = true;
 		} else {
 			printf("No region selected, exiting\n");
 			done = true;
@@ -315,6 +377,11 @@ int main(int argc, char *argv[]) {
 		}
 
 		destroy_buffer(output->buffer);
+
+		// Clean up frozen buffer if it exists
+		if (output->frozen_buffer) {
+			destroy_buffer(output->frozen_buffer);
+		}
 
 		if (output->layer_surface != NULL) {
 			zwlr_layer_surface_v1_destroy(output->layer_surface);

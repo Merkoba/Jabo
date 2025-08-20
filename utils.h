@@ -8,5 +8,6 @@
 #include "structs.h"
 
 void save_file(struct joutput *output);
+void save_frozen_file(struct joutput *output);
 
 #endif // UTILS_H

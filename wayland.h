@@ -16,6 +16,8 @@ extern const struct zwlr_layer_surface_v1_listener layer_surface_listener;
 extern const struct wl_callback_listener output_frame_listener;
 extern const struct wl_seat_listener seat_listener;
 
+extern bool freeze_mode;
+
 void save_file(struct joutput *output);
 void send_frame(struct joutput *output);
 void destroy_output(struct joutput *output);
