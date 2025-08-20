@@ -233,6 +233,21 @@ int main(int argc, char *argv[]) {
 		if (crop_width > 0 && crop_height > 0) {
 			printf("Selected region: %dx%d at (%d,%d)\n", crop_width, crop_height, crop_x, crop_y);
 
+			// First, destroy all overlay layer surfaces to hide them before capturing
+			wl_list_for_each(output, &state.outputs, link) {
+				if (output->layer_surface) {
+					zwlr_layer_surface_v1_destroy(output->layer_surface);
+					output->layer_surface = NULL;
+				}
+				if (output->surface) {
+					wl_surface_destroy(output->surface);
+					output->surface = NULL;
+				}
+			}
+
+			// Wait a moment for the compositor to process the surface destruction
+			wl_display_roundtrip(state.display);
+
 			// Find the output where the selection was made (largest intersection)
 			struct joutput *selected_output = NULL;
 			int best_area = 0;
@@ -300,6 +315,14 @@ int main(int argc, char *argv[]) {
 		}
 
 		destroy_buffer(output->buffer);
+
+		if (output->layer_surface != NULL) {
+			zwlr_layer_surface_v1_destroy(output->layer_surface);
+		}
+
+		if (output->surface != NULL) {
+			wl_surface_destroy(output->surface);
+		}
 
 		if (output->xdg_output != NULL) {
 			zxdg_output_v1_destroy(output->xdg_output);
