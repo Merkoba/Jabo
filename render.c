@@ -227,7 +227,8 @@ void render(struct joutput *output) {
 						free(selection_data);
 					}
 				}
-			} else {
+			}
+			else {
 				// Fallback: fill with selection color
 				draw_rect(cairo, &b, state->colors.selection);
 				cairo_fill(cairo);

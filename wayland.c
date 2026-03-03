@@ -248,7 +248,8 @@ void screencopy_frame_handle_ready(void *data,
 				output->frozen_buffer->format,
 				output->frozen_buffer->width,
 				output->frozen_buffer->height);
-		} else {
+		}
+		else {
 			// Normal capture - save the file
 			if (!dryrun) {
 				save_file(output);
