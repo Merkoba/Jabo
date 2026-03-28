@@ -221,6 +221,7 @@ int main(int argc, char *argv[]) {
 
 		// Wait for all freeze captures to complete
 		printf("Waiting for freeze captures to complete...\n");
+
 		while (state.n_done < n_pending && wl_display_dispatch(state.display) != -1) {
 			// Wait for freeze captures
 		}
@@ -264,7 +265,6 @@ int main(int argc, char *argv[]) {
 
 			zwlr_layer_surface_v1_set_keyboard_interactivity(output->layer_surface, true);
 			zwlr_layer_surface_v1_set_exclusive_zone(output->layer_surface, -1);
-
 			wl_surface_commit(output->surface);
 
 			if (monitor != -1) {
