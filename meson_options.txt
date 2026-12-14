@@ -1,0 +1,6 @@
+option(
+  'player',
+  type: 'string',
+  value: 'pw-play',
+  description: 'Program that plays the capture sound; it is given the file as its only argument',
+)
