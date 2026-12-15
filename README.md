@@ -217,7 +217,8 @@ Application…**, with each mode as a separate action.
 jabo <mode> [options]
 
   -d, --dir DIR        Save into DIR (default: <Pictures>/Screenshots)
-  -f, --file FILE      Save to exactly this file instead
+  -f, --file FILE      Save to exactly this file instead; - writes the
+                       image to standard output
   -n, --no-save        Do not write a file
   -c, --no-clipboard   Do not copy the image to the clipboard
   -m, --monitor NAME   Monitor for monitor mode and --geometry (e.g. DP-1)
@@ -231,6 +232,9 @@ jabo <mode> [options]
                        pattern (default: ss_%Y%m%d_%H%M)
       --notify         Show a notification after a capture too, not only
                        when one fails
+      --exec COMMAND   Run COMMAND through sh once the file is saved,
+                       with its path as $1 and in $JABO_FILE; a
+                       command without a $ gets the path put after it
       --shadow         Window mode: include the window's shadow
       --no-decoration  Window mode: leave out the title bar and borders
       --last           Region mode: capture the last selected region
@@ -275,6 +279,40 @@ it up:
 file=$(jabo region) && some-uploader "$file"
 ```
 
+`--file -` sends the image itself down standard output instead, in the
+format `--format` names, and no file is written and no path printed:
+
+```sh
+jabo region --file - | some-uploader
+```
+
+jabo will not do this into a terminal.
+
+### Running a command afterwards
+
+`--exec` runs a command once the file is saved, which is the way to hand a
+capture on when jabo is started from a key and there is no script around it:
+
+```sh
+jabo region --exec gimp
+jabo region --exec 'curl -sF "file=@$1" https://example.org/upload | wl-copy'
+```
+
+The command goes through `sh`. The path of the file is its `$1` and is also
+in the environment as `JABO_FILE`. A command with no `$` in it, like the
+`gimp` above, could not get at either, so the path is put after it as its
+last argument.
+
+jabo waits for the command and takes its failure for its own: a status other
+than zero makes jabo exit with `1` and say so, as a notification when it was
+started from a key. Other captures are not held up while it runs. What the
+command prints comes out after the path of the file.
+
+Without a file there is nothing to run it on: with `--no-save` or
+`--file -`, and in color mode, the command is left alone. An empty one,
+`--exec ''`, is none at all, which turns off the one in the configuration
+file for a single capture.
+
 Exit status is `0` after a capture, `1` on an error and `2` when a region
 selection was cancelled.
 
@@ -308,6 +346,9 @@ name = shot_%F_%H%M%S
 # The region overlay
 hints
 font = Noto Sans
+
+# Open every capture in an editor
+exec = gimp
 ```
 
 The command line is read after the file and wins over it. A switch the file

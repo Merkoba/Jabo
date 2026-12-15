@@ -5,7 +5,7 @@ _jabo() {
     local prev=${COMP_WORDS[COMP_CWORD-1]}
     local modes='region window monitor all color'
     local options='--dir --file --no-save --no-clipboard --monitor --pointer
-        --wait --format --quality --name --notify --shadow --no-decoration
+        --wait --format --quality --name --notify --exec --shadow --no-decoration
         --last --geometry --aspect --size --font --hints --no-magnifier
         --no-snap --annotate-color --annotate-width --color-format --config --no-config --help --version'
 
@@ -33,6 +33,10 @@ _jabo() {
             done
 
             COMPREPLY=($(compgen -W "$names" -- "$cur"))
+            return
+            ;;
+        --exec)
+            COMPREPLY=($(compgen -c -- "$cur"))
             return
             ;;
         --format)

@@ -27,7 +27,7 @@ _jabo() {
 
     _arguments -s \
         '(-d --dir)'{-d,--dir}'[save into this folder]:folder:_files -/' \
-        '(-f --file)'{-f,--file}'[save to exactly this file]:file:_files' \
+        '(-f --file)'{-f,--file}'[save to exactly this file, or - for standard output]:file:_files' \
         '(-n --no-save)'{-n,--no-save}'[do not write a file]' \
         '(-c --no-clipboard)'{-c,--no-clipboard}'[do not copy to the clipboard]' \
         '(-m --monitor)'{-m,--monitor}'[monitor to capture]:monitor:_jabo_monitors' \
@@ -37,6 +37,7 @@ _jabo() {
         '--quality[jpg and webp quality]:quality (1-100):' \
         '--name[file name as a strftime pattern]:pattern:' \
         '--notify[show a notification after a capture too]' \
+        '--exec[run this command with the saved file]:command:_command_names -e' \
         "--shadow[window mode\: include the window's shadow]" \
         '--no-decoration[window mode\: leave out title bar and borders]' \
         '--last[region mode\: capture the last region again]' \

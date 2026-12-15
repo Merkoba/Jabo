@@ -46,7 +46,12 @@ The default is the
 folder in the XDG pictures folder.
 .TP
 .BR \-f ", " \-\-file " \fIFILE\fR"
-Save to exactly this file instead, overwriting it if it is there.
+Save to exactly this file instead, overwriting it if it is there. A
+.I FILE
+of
+.B \-
+writes the image to standard output: no file is written and no path is
+printed. jabo refuses to do this into a terminal.
 .TP
 .BR \-n ", " \-\-no\-save
 Do not write a file.
@@ -95,6 +100,27 @@ after it.
 .TP
 .B \-\-notify
 Show a notification after a capture too, not only when one fails.
+.TP
+.BR \-\-exec " \fICOMMAND\fR"
+Run
+.I COMMAND
+through
+.BR sh (1)
+once the file is saved. The path of the file is its
+.B $1
+and is in its environment as
+.BR JABO_FILE .
+A command that has no
+.B $
+in it gets the path as its last argument instead. jabo waits for the
+command, and when it fails exits with status 1 itself; other captures are
+not held up meanwhile. Nothing is run when no file is written: with
+.BR \-\-no\-save ,
+with
+.B \-\-file \-
+and in color mode. An empty
+.I COMMAND
+is none, which turns off the one the configuration file sets.
 .TP
 .B \-\-shadow
 Window mode: include the window's shadow.
@@ -291,7 +317,9 @@ file is an error: jabo says which line and takes no screenshot.
 A screenshot was taken, or a colour picked.
 .TP
 .B 1
-Something went wrong. When jabo was not started from a terminal, the reason
+Something went wrong, the command given to
+.B \-\-exec
+failing included. When jabo was not started from a terminal, the reason
 is shown as a desktop notification.
 .TP
 .B 2
@@ -311,6 +339,16 @@ Capture a region and hand the file to another program:
 .RS
 .nf
 file=$(jabo region) && some\-uploader "$file"
+.fi
+.RE
+.PP
+Pipe the image itself, or have jabo start the other program:
+.PP
+.RS
+.nf
+jabo region \-\-file \- | some\-uploader
+jabo region \-\-exec gimp
+jabo region \-\-exec \(aqsome\-uploader "$1" | wl\-copy\(aq
 .fi
 .RE
 .PP

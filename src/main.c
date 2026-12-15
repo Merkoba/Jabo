@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +48,7 @@ enum {
 	OPT_COLOR_FORMAT,
 	OPT_ANNOTATE_COLOR,
 	OPT_ANNOTATE_WIDTH,
+	OPT_EXEC,
 	OPT_CONFIG,
 	OPT_NO_CONFIG,
 };
@@ -58,6 +60,7 @@ struct config {
 	const char *monitor;
 	const char *font;
 	const char *name;
+	const char *exec;
 	double wait;
 	bool no_save, no_clipboard;
 	bool cursor, shadow, no_decoration, hints;
@@ -99,7 +102,8 @@ static void usage(FILE *out) {
 		"\n"
 		"Options:\n"
 		"  -d, --dir DIR        Save into DIR (default: <Pictures>/Screenshots)\n"
-		"  -f, --file FILE      Save to exactly this file instead\n"
+		"  -f, --file FILE      Save to exactly this file instead; - writes the\n"
+		"                       image to standard output\n"
 		"  -n, --no-save        Do not write a file\n"
 		"  -c, --no-clipboard   Do not copy the image to the clipboard\n"
 		"  -m, --monitor NAME   Monitor for monitor mode and --geometry (e.g. DP-1)\n"
@@ -113,6 +117,9 @@ static void usage(FILE *out) {
 		"                       pattern (default: " DEFAULT_NAME ")\n"
 		"      --notify         Show a notification after a capture too, not only\n"
 		"                       when one fails\n"
+		"      --exec COMMAND   Run COMMAND through sh once the file is saved,\n"
+		"                       with its path as $1 and in $JABO_FILE; a\n"
+		"                       command without a $ gets the path put after it\n"
 		"      --shadow         Window mode: include the window's shadow\n"
 		"      --no-decoration  Window mode: leave out the title bar and borders\n"
 		"      --last           Region mode: capture the last selected region\n"
@@ -159,7 +166,8 @@ static void usage(FILE *out) {
 		"The configuration file sets defaults, one long option to a line and\n"
 		"without the dashes: \"format = webp\", \"hints\", \"no-snap = no\".\n"
 		"\n"
-		"The path of the saved file is printed on standard output.\n"
+		"The path of the saved file is printed on standard output, or with\n"
+		"--file - the image itself.\n"
 		"Only one jabo runs at a time; a second one exits with an error.\n"
 		"A failure is also shown as a notification when jabo was not started\n"
 		"from a terminal.\n"
@@ -276,10 +284,25 @@ static bool write_all(int fd, const uint8_t *data, size_t len) {
 	return true;
 }
 
-/* Returns the path written to, or NULL. */
-static char *save(const struct config *cfg, const uint8_t *data, size_t len) {
+/* --file - : the image goes down standard output, and there is no file. */
+static bool to_stdout(const struct config *cfg) {
+	return cfg->file && strcmp(cfg->file, "-") == 0;
+}
+
+/* Writes the image where it was asked to go. *out is the path of the file,
+ * or stays NULL when the image went to standard output. */
+static bool save(const struct config *cfg, const uint8_t *data, size_t len, char **out) {
 	char *path = NULL;
 	int fd = -1;
+
+	if (to_stdout(cfg)) {
+		if (!write_all(STDOUT_FILENO, data, len)) {
+			complain("could not write the image to standard output: %s", strerror(errno));
+			return false;
+		}
+
+		return true;
+	}
 
 	if (cfg->file) {
 		path = strdup(cfg->file);
@@ -304,7 +327,7 @@ static char *save(const struct config *cfg, const uint8_t *data, size_t len) {
 		if (!dir || !make_dirs(dir)) {
 			complain("could not create %s: %s", dir ? dir : "the screenshot folder", strerror(errno));
 			free(dir);
-			return NULL;
+			return false;
 		}
 
 		const char *pattern = cfg->name ? cfg->name : DEFAULT_NAME;
@@ -318,7 +341,7 @@ static char *save(const struct config *cfg, const uint8_t *data, size_t len) {
 		if (strftime(stamp, sizeof(stamp), pattern, &tm) == 0 || strchr(stamp, '/')) {
 			complain("--name \"%s\" does not make a file name", pattern);
 			free(dir);
-			return NULL;
+			return false;
 		}
 
 		/* Two captures with the same name get a suffix, nothing is ever
@@ -349,7 +372,7 @@ static char *save(const struct config *cfg, const uint8_t *data, size_t len) {
 	if (fd < 0) {
 		complain("could not create %s: %s", path ? path : "the file", strerror(errno));
 		free(path);
-		return NULL;
+		return false;
 	}
 
 	bool ok = write_all(fd, data, len);
@@ -361,10 +384,70 @@ static char *save(const struct config *cfg, const uint8_t *data, size_t len) {
 	if (!ok) {
 		complain("could not write %s: %s", path, strerror(errno));
 		free(path);
-		return NULL;
+		return false;
 	}
 
-	return path;
+	*out = path;
+	return true;
+}
+
+/* ------------------------------------------------------------------------
+ * --exec: a command that is given the file
+ * --------------------------------------------------------------------- */
+
+/* Runs the command through the shell and waits for it. The path is its $1
+ * and its JABO_FILE; a command that has no $ in it, a plain "gimp", could
+ * not get at either, so it gets the path as its last argument instead. */
+static bool run_command(const char *command, const char *path) {
+	char *script = NULL;
+
+	if (!strchr(command, '$') && asprintf(&script, "%s \"$@\"", command) < 0) {
+		complain("out of memory");
+		return false;
+	}
+
+	fflush(NULL);
+
+	pid_t pid = fork();
+
+	if (pid < 0) {
+		complain("--exec: fork: %s", strerror(errno));
+		free(script);
+		return false;
+	}
+
+	if (pid == 0) {
+		setenv("JABO_FILE", path, 1);
+		execl("/bin/sh", "sh", "-c", script ? script : command, "jabo", path, (char *)NULL);
+		fprintf(stderr, "jabo: --exec: /bin/sh: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	free(script);
+
+	int wstatus = 0;
+
+	while (waitpid(pid, &wstatus, 0) < 0) {
+		if (errno != EINTR) {
+			complain("--exec: waitpid: %s", strerror(errno));
+			return false;
+		}
+	}
+
+	if (WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0) {
+		return true;
+	}
+
+	if (WIFSIGNALED(wstatus)) {
+		complain("the screenshot was saved to %s, but the --exec command was killed by signal %d",
+			path, WTERMSIG(wstatus));
+	}
+	else {
+		complain("the screenshot was saved to %s, but the --exec command failed with status %d",
+			path, WEXITSTATUS(wstatus));
+	}
+
+	return false;
 }
 
 /* ------------------------------------------------------------------------
@@ -513,6 +596,7 @@ static const struct option options[] = {
 	{ "quality", required_argument, NULL, OPT_QUALITY },
 	{ "name", required_argument, NULL, OPT_NAME },
 	{ "notify", no_argument, NULL, OPT_NOTIFY },
+	{ "exec", required_argument, NULL, OPT_EXEC },
 	{ "aspect", required_argument, NULL, OPT_ASPECT },
 	{ "size", required_argument, NULL, OPT_SIZE },
 	{ "color-format", required_argument, NULL, OPT_COLOR_FORMAT },
@@ -615,6 +699,11 @@ static bool apply(struct config *cfg, int opt, const char *arg, bool on,
 		break;
 	case OPT_NOTIFY:
 		cfg->notify = on;
+		break;
+	case OPT_EXEC:
+		/* An empty one is none, which is how the command line gets rid of
+		 * the one in the configuration file. */
+		cfg->exec = *arg ? arg : NULL;
 		break;
 	case OPT_ASPECT:
 		if (!aspect_parse(arg, &cfg->aspect_num, &cfg->aspect_den)) {
@@ -735,7 +824,7 @@ static bool config_setting(struct config *cfg, const char *name, const char *val
 		return apply(cfg, o->val, NULL, on, why, len);
 	}
 
-	if (!value || !*value) {
+	if (!value || (!*value && o->val != OPT_EXEC)) {
 		snprintf(why, len, "%s wants a value", name);
 		return false;
 	}
@@ -868,7 +957,7 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 		return false;
 	}
 
-	if (!cfg->have_format && cfg->file) {
+	if (!cfg->have_format && cfg->file && !to_stdout(cfg)) {
 		image_format_from_path(cfg->file, &cfg->format);
 	}
 
@@ -945,6 +1034,13 @@ static int run(const struct config *cfg_in, bool *busy) {
 
 	if (cfg.last && cfg.have_geometry) {
 		complain("--last and --geometry cannot be used together");
+		return EXIT_ERROR;
+	}
+
+	/* Better said now than after a selection has been made for nothing. */
+	if (!is_color && !cfg.no_save && to_stdout(&cfg) && isatty(STDOUT_FILENO)) {
+		complain("--file - writes the image to standard output, which is a terminal: "
+			"pipe it somewhere");
 		return EXIT_ERROR;
 	}
 
@@ -1055,14 +1151,15 @@ static int run(const struct config *cfg_in, bool *busy) {
 	char *path = NULL;
 
 	if (!cfg.no_save) {
-		path = want_other ? save(&cfg, other, other_len) : save(&cfg, png, png_len);
+		bool saved = want_other ?
+			save(&cfg, other, other_len, &path) : save(&cfg, png, png_len, &path);
 
-		if (path) {
+		if (!saved) {
+			status = EXIT_ERROR;
+		}
+		else if (path) {
 			puts(path);
 			fflush(stdout);
-		}
-		else {
-			status = EXIT_ERROR;
 		}
 	}
 
@@ -1078,7 +1175,15 @@ static int run(const struct config *cfg_in, bool *busy) {
 
 	if (status == EXIT_OK && cfg.notify) {
 		notify_send("Screenshot taken",
-			path ? path : "Copied to the clipboard", path);
+			path ? path :
+			cfg.no_clipboard ? "Written to standard output" : "Copied to the clipboard", path);
+	}
+
+	/* Last, with the lock let go of: the command may take its time, or be
+	 * an editor that stays open, and neither should hold up the next
+	 * capture. It only runs when there is a file to give it. */
+	if (path && cfg.exec && !run_command(cfg.exec, path)) {
+		status = EXIT_ERROR;
 	}
 
 	free(path);
