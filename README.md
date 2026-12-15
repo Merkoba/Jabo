@@ -17,9 +17,9 @@ A fourth, `jabo all`, captures every monitor into one image.
 
 ## Region mode
 
-The only mode with an interface. The screen freezes and sinks into a cold,
-drained dark; whatever you drag over is lit back up in full colour inside a
-thin bone-white frame. A plaque under the frame shows the size in pixels.
+The only mode with an interface. The screen freezes and dims, keeping
+its colours; whatever you drag over is lit back up to full brightness inside a
+thin bone-white frame. A plain label under the frame shows the size in pixels.
 
 Releasing the button does not capture anything. The rectangle stays up so it
 can be moved and resized until it is exactly right, and is captured when you
@@ -29,13 +29,27 @@ confirm it.
 | --- | --- |
 | Drag on the dark | Draw a rectangle, replacing any earlier one |
 | Hold `Space` while drawing | Move the rectangle instead of sizing it |
+| Click a window | Select exactly that window |
 | Drag inside the rectangle | Move it |
 | Drag an edge or a corner | Resize it |
+| Arrow keys | Move the rectangle by one pixel |
+| `Ctrl` + arrow keys | Resize it by one pixel, from its bottom right corner |
+| `Shift` with either | Ten pixels at a time |
 | `Enter`, `Ctrl+S`, or double click on the rectangle | Take the screenshot |
 | `Esc` or right click | Cancel |
 
 The pointer changes shape to show what a drag would do. `--hints` adds a
 reminder of these controls at the bottom of the screen.
+
+The window under the pointer is outlined, and a click selects it. The
+rectangle that makes can be adjusted like any other, and since the click
+counts as the first half of a double click, a double click on a window
+captures it outright. `--no-snap` turns this off.
+
+A small magnifier next to the pointer shows the pixels around it enlarged,
+with the one being pointed at marked in the middle. It is there while you aim
+and while you pull a corner or an edge, and gone once the rectangle is at
+rest. `--no-magnifier` turns it off.
 
 The screen is captured *before* the overlay appears, so menus, tooltips and
 hover states survive, and the saved pixels are exactly the ones you selected:
@@ -44,6 +58,17 @@ done at the monitor's native resolution, so fractional scaling does not blur
 or shift anything.
 
 A selection lives on one monitor; it cannot span two.
+
+### Without the overlay
+
+`jabo region --last` captures the region you selected last time again, on the
+same monitor, without showing anything. `jabo region --geometry X,Y,WxH`
+does the same for a rectangle you name, counted in the pixels of the active
+monitor or of the one given with `--monitor`:
+
+```sh
+jabo region --geometry 0,0,1280x720 --monitor DP-1
+```
 
 ## Installing on NixOS
 
@@ -111,18 +136,38 @@ jabo <mode> [options]
   -f, --file FILE      Save to exactly this file instead
   -n, --no-save        Do not write a file
   -c, --no-clipboard   Do not copy the image to the clipboard
-  -m, --monitor NAME   Monitor to capture in monitor mode (e.g. DP-1)
+  -m, --monitor NAME   Monitor for monitor mode and --geometry (e.g. DP-1)
   -p, --pointer        Include the mouse pointer
   -w, --wait SECONDS   Wait before capturing
+      --format FORMAT  File format: png, jpg or webp (default: png, or
+                       what the name given to --file ends in)
+      --quality N      jpg and webp: 1 to 100 (default: 90); webp at 100
+                       is lossless
+      --name PATTERN   File name without the extension, as a strftime
+                       pattern (default: ss_%Y%m%d_%H%M)
+      --notify         Show a notification after a capture too, not only
+                       when one fails
       --shadow         Window mode: include the window's shadow
       --no-decoration  Window mode: leave out the title bar and borders
-      --font FAMILY    Region mode: font of the overlay (default: serif)
+      --last           Region mode: capture the last selected region
+                       again, without asking
+      --geometry X,Y,WxH
+                       Region mode: capture this rectangle of the monitor
+                       (in its own pixels), without asking
+      --font FAMILY    Region mode: font of the overlay (default: sans-serif)
       --hints          Region mode: show the controls at the bottom
+      --no-magnifier   Region mode: no close-up next to the pointer
+      --no-snap        Region mode: a click does not select a window
 ```
 
 Files are named `ss_20261214_1657.png` and are never overwritten; a second
-capture in the same minute becomes `ss_20261214_1657_2.png`.
+capture in the same minute becomes `ss_20261214_1657_2.png`. `--name` takes
+another pattern, for instance `--name 'shot %F %T'`.
 `<Pictures>` is your XDG pictures folder.
+
+The clipboard always gets a PNG, whatever format the file is in. JPEG has no
+transparency, so the see-through parts of a window capture are laid over
+white.
 
 The path of the saved file is printed on standard output, so scripts can pick
 it up:
@@ -134,6 +179,15 @@ file=$(jabo region) && some-uploader "$file"
 Exit status is `0` after a capture, `1` on an error and `2` when a region
 selection was cancelled.
 
+Only one jabo runs at a time. Starting a second one while a capture is still
+in progress prints an error and exits with status `1`.
+
+When something goes wrong and jabo was not started from a terminal, which is
+how it runs from a key, the error is shown as a desktop notification:
+otherwise a failure would look like nothing happened. In a terminal the
+message on standard error is all there is, unless `--notify` is given, which
+also announces every capture that worked.
+
 ## How it works
 
 - **Capture** goes through KWin's own `org.kde.KWin.ScreenShot2` D-Bus
@@ -142,6 +196,11 @@ selection was cancelled.
 - **The region overlay** is one `wlr-layer-shell` surface per monitor showing
   that monitor's frozen frame. Only the parts that change are redrawn and sent
   to the compositor.
+- **The windows** that a click can select are asked from KWin as well. It
+  only tells scripts where they are, so a few lines of script are loaded,
+  report back over D-Bus and are unloaded again. This takes a few
+  milliseconds; if it does not work, the overlay simply has no windows to
+  offer.
 - **The clipboard** uses `ext-data-control`. On Wayland the program that owns
   the clipboard has to stay alive to hand the data out, so after a capture a
   small `jabo-clipboard` process stays in the background. It exits as soon as
@@ -166,20 +225,25 @@ put it in a file under `~/.local/share/applications/`.
 ## Building by hand
 
 Jabo needs `wayland-client`, `wayland-protocols` (1.39 or newer), `cairo`,
-`libpng` and `libsystemd`, and is built with Meson:
+`libpng`, `libjpeg`, `libwebp` and `libsystemd`, and is built with Meson:
 
 ```sh
 nix develop            # or install the dependencies yourself
 meson setup build
 ninja -C build
+meson test -C build
 ```
+
+The tests cover what can be checked without a screen: pixel format
+conversion, cropping, the encoders, and the arithmetic that turns KWin's
+window positions into a monitor's pixels.
 
 The build also produces `build/jabo-preview`, which renders the overlay into
 PNG files without touching the screen. It is the quick way to work on the
 look, all of which lives in `src/render.c`:
 
 ```sh
-./build/jabo-preview /tmp/out        # hover.png, select.png, select-hints.png, ...
+./build/jabo-preview /tmp/out        # hover.png, select.png, drag.png, snap-hints.png, ...
 ./build/jabo-preview /tmp/out 2      # the same at 2x scale
 ```
 
@@ -191,10 +255,13 @@ look, all of which lives in `src/render.c`:
 | `src/kwin.c` | Capture through KWin's D-Bus interface |
 | `src/region.c` | The overlay: Wayland surfaces, pointer and keyboard |
 | `src/render.c` | What the overlay looks like |
-| `src/image.c` | Pixel format conversion, cropping, PNG encoding |
+| `src/image.c` | Pixel format conversion, cropping, encoding |
+| `src/geom.c` | Rectangles from text: `--geometry`, and where the windows are |
+| `src/notify.c` | The notification |
 | `src/clipboard.c` | The background clipboard owner |
 | `src/shm.c` | Shared-memory buffers for the overlay |
 | `tools/` | The overlay preview |
+| `tests/` | The tests |
 
 ## History
 

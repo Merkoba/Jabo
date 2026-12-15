@@ -9,6 +9,8 @@
   wayland-protocols,
   cairo,
   libpng,
+  libjpeg,
+  libwebp,
   systemd,
 }:
 
@@ -22,6 +24,7 @@ stdenv.mkDerivation {
       ../meson.build
       ../src
       ../tools
+      ../tests
       ../data
       ../protocols
     ];
@@ -39,8 +42,12 @@ stdenv.mkDerivation {
     wayland-protocols
     cairo
     libpng
+    libjpeg
+    libwebp
     systemd
   ];
+
+  doCheck = true;
 
   # The binary must not be wrapped: KWin authorises screenshots by comparing
   # the caller's executable with the Exec= line of the installed desktop file.

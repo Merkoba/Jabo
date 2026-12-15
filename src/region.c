@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <errno.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
 #include "cursor-shape-v1-client-protocol.h"
+#include "geom.h"
 #include "image.h"
 #include "kwin.h"
 #include "region.h"
@@ -25,6 +30,10 @@
 /* Two presses on the selection this close in time and space capture it. */
 #define DOUBLE_CLICK_MS 400
 #define DOUBLE_CLICK_SLOP 4.0
+
+/* How many pixels an arrow key moves the selection with Shift held. Without
+ * it, it is one. */
+#define BIG_STEP 10
 
 /* Which part of the selection the pointer is on. The edges combine into
  * corners. */
@@ -65,6 +74,9 @@ struct output {
 	struct wl_callback *frame;
 	bool dirty;
 	struct rectlist presented; /* what the last committed frame drew */
+
+	struct snap snap;              /* the windows on this monitor */
+	const struct rect *snap_shown; /* the one outlined in the last frame */
 };
 
 struct seat {
@@ -76,7 +88,8 @@ struct seat {
 	struct wp_cursor_shape_device_v1 *shape;
 	uint32_t enter_serial;
 	uint32_t cursor; /* the shape last asked for, 0 for none */
-	bool ctrl_left, ctrl_right;
+	bool ctrl_left, ctrl_right, shift_left, shift_right;
+	int32_t repeat_rate, repeat_delay; /* per second, and milliseconds */
 };
 
 struct region {
@@ -89,8 +102,7 @@ struct region {
 	struct wp_cursor_shape_manager_v1 *shape_manager;
 	struct wl_list outputs;
 	struct wl_list seats;
-	const char *font;
-	bool hints;
+	const struct region_options *opt;
 
 	/* Where the pointer is, in the pixels of the output it is over. */
 	struct output *focus;
@@ -109,6 +121,7 @@ struct region {
 	int grip;
 	bool pending;
 	int press_x, press_y;
+	uint32_t press_time;
 
 	/* While sizing: an anchor and the corner that follows the pointer, both
 	 * inclusive. An axis that is not followed keeps its extent. */
@@ -126,6 +139,12 @@ struct region {
 	uint32_t click_time;
 	double click_x, click_y;
 
+	/* Wayland leaves repeating a held key to the client: a timer, and the
+	 * arrow key it is repeating. */
+	int repeat_fd;
+	uint32_t repeat_key;
+	struct seat *repeat_seat;
+
 	bool done, cancelled, failed;
 };
 
@@ -134,6 +153,7 @@ struct region {
  * --------------------------------------------------------------------- */
 
 static void output_draw(struct output *o);
+static const struct rect *snap_under(const struct region *rg, const struct output *o);
 
 static struct rect drag_rect(const struct region *rg) {
 	int x0 = rg->ax < rg->cx ? rg->ax : rg->cx;
@@ -227,19 +247,44 @@ static void output_draw(struct output *o) {
 		.height = h,
 		.scale = (double)w / o->logical_w,
 		.bright = o->bright,
-		.font = rg->font,
+		.font = rg->opt->font,
+		.hints = rg->opt->hints,
+		.can_snap = o->snap.n > 0,
 	};
-
-	state.hints = rg->hints;
 
 	if (rg->have && rg->target == o) {
 		state.selecting = true;
 		state.sel = rg->sel;
+
+		/* While a corner or an edge is being pulled, a close-up of where
+		 * it is, on the side away from the rectangle. */
+		if (rg->opt->magnifier && rg->grab == o && !rg->pending &&
+				(rg->drag == DRAG_NEW || rg->drag == DRAG_SIZE)) {
+			state.loupe = true;
+			state.loupe_x = rg->follow_x ? rg->cx : clampi((int)floor(rg->px), 0, w - 1);
+			state.loupe_y = rg->follow_y ? rg->cy : clampi((int)floor(rg->py), 0, h - 1);
+			state.loupe_dx = rg->follow_x && rg->cx < rg->ax ? -1 : 1;
+			state.loupe_dy = rg->follow_y && rg->cy < rg->ay ? -1 : 1;
+		}
 	}
 	else if (rg->focus == o) {
 		state.hover = true;
 		state.hover_x = rg->px;
 		state.hover_y = rg->py;
+
+		if (rg->opt->magnifier) {
+			state.loupe = true;
+			state.loupe_x = clampi((int)floor(rg->px), 0, w - 1);
+			state.loupe_y = clampi((int)floor(rg->py), 0, h - 1);
+			state.loupe_dx = state.loupe_dy = 1;
+		}
+	}
+
+	o->snap_shown = snap_under(rg, o);
+
+	if (o->snap_shown) {
+		state.snap = true;
+		state.snap_rect = *o->snap_shown;
 	}
 
 	/* Put back the backdrop wherever this buffer last had ornaments. Only
@@ -403,6 +448,7 @@ static void output_destroy(struct output *o) {
 		wl_output_destroy(o->wl_output);
 	}
 
+	snap_free(&o->snap);
 	image_free(o->shot);
 	free(o->backdrop);
 	free(o->name);
@@ -509,6 +555,20 @@ static int grip_at(const struct region *rg, const struct output *o) {
 	return grip ? grip : GRIP_INSIDE;
 }
 
+/* The window a click would select: the one under the pointer, as long as
+ * the pointer is not on the selection and nothing is being dragged. */
+static const struct rect *snap_under(const struct region *rg, const struct output *o) {
+	if (rg->focus != o || o->snap.n == 0 || (rg->drag != DRAG_NONE && !rg->pending)) {
+		return NULL;
+	}
+
+	if (grip_at(rg, o)) {
+		return NULL;
+	}
+
+	return snap_at(&o->snap, (int)floor(rg->px), (int)floor(rg->py));
+}
+
 static uint32_t grip_cursor(int grip) {
 	switch (grip) {
 	case GRIP_INSIDE:
@@ -566,8 +626,9 @@ static void pointer_moved(struct region *rg, wl_fixed_t sx, wl_fixed_t sy) {
 	rg->py = wl_fixed_to_double(sy) * o->shot->height / o->logical_h;
 
 	if (rg->drag == DRAG_NONE) {
-		/* Over the selection's own monitor nothing follows the pointer. */
-		if (!(rg->have && rg->target == o)) {
+		/* Over the selection's own monitor nothing follows the pointer but
+		 * the outline of the window it is on. */
+		if (!(rg->have && rg->target == o) || snap_under(rg, o) != o->snap_shown) {
 			output_schedule(o);
 		}
 
@@ -702,6 +763,7 @@ static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
 	rg->pending = true;
 	rg->press_x = x;
 	rg->press_y = y;
+	rg->press_time = time;
 
 	if (grip == 0) {
 		rg->drag = DRAG_NEW;
@@ -736,6 +798,9 @@ static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
 
 static void drag_end(struct region *rg) {
 	bool drew = rg->drag == DRAG_NEW && !rg->pending;
+	bool click = rg->drag == DRAG_NEW && rg->pending;
+	struct output *o = rg->grab;
+	const struct rect *window = click ? snap_under(rg, o) : NULL;
 
 	rg->drag = DRAG_NONE;
 	rg->pending = false;
@@ -743,8 +808,28 @@ static void drag_end(struct region *rg) {
 	/* Dragged out and back to nothing: treat it as no selection at all. */
 	if (drew && rg->sel.w < MIN_DRAG && rg->sel.h < MIN_DRAG) {
 		rg->have = false;
-		output_schedule(rg->target);
 	}
+
+	/* A click on a window selects it. It also counts as the first half of
+	 * a double click, so that two clicks capture a window outright. */
+	if (window) {
+		struct output *old = rg->have ? rg->target : NULL;
+
+		rg->target = o;
+		rg->have = true;
+		rg->sel = *window;
+		rg->clicked = true;
+		rg->click_time = rg->press_time;
+		rg->click_x = rg->px;
+		rg->click_y = rg->py;
+
+		if (old != o) {
+			output_schedule(old);
+		}
+	}
+
+	/* Whatever followed the drag around is gone now. */
+	output_schedule(o);
 }
 
 static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial,
@@ -813,8 +898,76 @@ static const struct wl_pointer_listener pointer_listener = {
 };
 
 /* ------------------------------------------------------------------------
- * Keyboard: raw key codes are enough for Escape, Enter, Space and Ctrl+S
+ * Keyboard: raw key codes are enough for the handful of keys that matter
  * --------------------------------------------------------------------- */
+
+static bool is_arrow(uint32_t key) {
+	return key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN;
+}
+
+/* An arrow key moves the selection, or with Control held its bottom right
+ * corner, by one pixel. Shift makes the steps bigger. */
+static void nudge(struct region *rg, struct seat *seat, uint32_t key) {
+	if (!rg->have || rg->drag != DRAG_NONE) {
+		return;
+	}
+
+	struct output *o = rg->target;
+	int w = o->shot->width, h = o->shot->height;
+	int step = seat->shift_left || seat->shift_right ? BIG_STEP : 1;
+	int dx = key == KEY_LEFT ? -step : (key == KEY_RIGHT ? step : 0);
+	int dy = key == KEY_UP ? -step : (key == KEY_DOWN ? step : 0);
+
+	if (seat->ctrl_left || seat->ctrl_right) {
+		rg->sel.w = clampi(rg->sel.w + dx, 1, w - rg->sel.x);
+		rg->sel.h = clampi(rg->sel.h + dy, 1, h - rg->sel.y);
+	}
+	else {
+		rg->sel.x = clampi(rg->sel.x + dx, 0, w - rg->sel.w);
+		rg->sel.y = clampi(rg->sel.y + dy, 0, h - rg->sel.h);
+	}
+
+	output_schedule(o);
+
+	/* The selection may have moved out from under a pointer, or into it. */
+	struct seat *other;
+
+	wl_list_for_each(other, &rg->seats, link) {
+		seat_update_cursor(other, false);
+	}
+}
+
+static void repeat_stop(struct region *rg) {
+	struct itimerspec never = {0};
+
+	rg->repeat_key = 0;
+	rg->repeat_seat = NULL;
+
+	if (rg->repeat_fd >= 0) {
+		timerfd_settime(rg->repeat_fd, 0, &never, NULL);
+	}
+}
+
+static void repeat_start(struct region *rg, struct seat *seat, uint32_t key) {
+	repeat_stop(rg);
+
+	if (rg->repeat_fd < 0 || seat->repeat_rate <= 0) {
+		return;
+	}
+
+	long delay = seat->repeat_delay > 0 ? seat->repeat_delay : 1;
+	long gap = 1000000000L / seat->repeat_rate;
+
+	struct itimerspec spec = {
+		.it_value = { delay / 1000, (delay % 1000) * 1000000L },
+		.it_interval = { gap / 1000000000L, gap % 1000000000L },
+	};
+
+	if (timerfd_settime(rg->repeat_fd, 0, &spec, NULL) == 0) {
+		rg->repeat_key = key;
+		rg->repeat_seat = seat;
+	}
+}
 
 static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
 		int32_t fd, uint32_t size) {
@@ -828,14 +981,22 @@ static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t se
 	uint32_t *key;
 	(void)keyboard, (void)serial, (void)surface;
 
-	/* Control may already be down when the overlay takes the keyboard. */
+	/* Control or Shift may already be down when the overlay takes the
+	 * keyboard. */
 	seat->ctrl_left = seat->ctrl_right = false;
+	seat->shift_left = seat->shift_right = false;
 	wl_array_for_each(key, keys) {
 		if (*key == KEY_LEFTCTRL) {
 			seat->ctrl_left = true;
 		}
 		else if (*key == KEY_RIGHTCTRL) {
 			seat->ctrl_right = true;
+		}
+		else if (*key == KEY_LEFTSHIFT) {
+			seat->shift_left = true;
+		}
+		else if (*key == KEY_RIGHTSHIFT) {
+			seat->shift_right = true;
 		}
 	}
 }
@@ -847,6 +1008,11 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
 
 	seat->rg->space = false;
 	seat->ctrl_left = seat->ctrl_right = false;
+	seat->shift_left = seat->shift_right = false;
+
+	if (seat->rg->repeat_seat == seat) {
+		repeat_stop(seat->rg);
+	}
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -864,6 +1030,21 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 	}
 	else if (key == KEY_RIGHTCTRL) {
 		seat->ctrl_right = pressed;
+	}
+	else if (key == KEY_LEFTSHIFT) {
+		seat->shift_left = pressed;
+	}
+	else if (key == KEY_RIGHTSHIFT) {
+		seat->shift_right = pressed;
+	}
+	else if (is_arrow(key)) {
+		if (pressed) {
+			nudge(rg, seat, key);
+			repeat_start(rg, seat, key);
+		}
+		else if (rg->repeat_key == key && rg->repeat_seat == seat) {
+			repeat_stop(rg);
+		}
 	}
 	else if ((key == KEY_ENTER || key == KEY_KPENTER
 			|| (key == KEY_S && (seat->ctrl_left || seat->ctrl_right))) && pressed) {
@@ -885,7 +1066,11 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_
 
 static void keyboard_repeat_info(void *data, struct wl_keyboard *keyboard, int32_t rate,
 		int32_t delay) {
-	(void)data, (void)keyboard, (void)rate, (void)delay;
+	struct seat *seat = data;
+	(void)keyboard;
+
+	seat->repeat_rate = rate;
+	seat->repeat_delay = delay;
 }
 
 static const struct wl_keyboard_listener keyboard_listener = {
@@ -930,6 +1115,10 @@ static const struct wl_seat_listener seat_listener = {
 };
 
 static void seat_destroy(struct seat *seat) {
+	if (seat->rg->repeat_seat == seat) {
+		repeat_stop(seat->rg);
+	}
+
 	if (seat->shape) {
 		wp_cursor_shape_device_v1_destroy(seat->shape);
 	}
@@ -992,6 +1181,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
 		}
 
 		seat->rg = rg;
+		seat->repeat_rate = 25;
+		seat->repeat_delay = 500;
 		seat->wl_seat = wl_registry_bind(registry, name, &wl_seat_interface, 5);
 		wl_seat_add_listener(seat->wl_seat, &seat_listener, seat);
 		wl_list_insert(rg->seats.prev, &seat->link);
@@ -1037,8 +1228,74 @@ static bool output_freeze(struct output *o, bool cursor) {
 	return cairo_surface_status(o->bright) == CAIRO_STATUS_SUCCESS;
 }
 
-enum region_result region_select(bool cursor, const char *font, bool hints, struct image **out) {
-	struct region rg = { .font = font, .hints = hints };
+/* Waits for something to happen, on the compositor's side or the repeat
+ * timer's, and deals with it. Returns false when the connection is gone. */
+static bool pump(struct region *rg) {
+	struct wl_display *display = rg->display;
+
+	while (wl_display_prepare_read(display) != 0) {
+		if (wl_display_dispatch_pending(display) < 0) {
+			return false;
+		}
+	}
+
+	if (rg->done) {
+		wl_display_cancel_read(display);
+		return true;
+	}
+
+	if (wl_display_flush(display) < 0 && errno != EAGAIN) {
+		wl_display_cancel_read(display);
+		return false;
+	}
+
+	struct pollfd fds[2] = {
+		{ .fd = wl_display_get_fd(display), .events = POLLIN },
+		{ .fd = rg->repeat_fd, .events = POLLIN },
+	};
+
+	nfds_t count = rg->repeat_fd >= 0 ? 2 : 1;
+
+	while (poll(fds, count, -1) < 0) {
+		if (errno != EINTR) {
+			wl_display_cancel_read(display);
+			return false;
+		}
+	}
+
+	if (fds[0].revents & POLLIN) {
+		if (wl_display_read_events(display) < 0) {
+			return false;
+		}
+	}
+	else {
+		wl_display_cancel_read(display);
+
+		if (fds[0].revents & (POLLERR | POLLHUP)) {
+			return false;
+		}
+	}
+
+	if (wl_display_dispatch_pending(display) < 0) {
+		return false;
+	}
+
+	if (count == 2 && (fds[1].revents & POLLIN)) {
+		uint64_t ticks;
+
+		/* However many ticks piled up, one step: a slow frame should not
+		 * make the selection leap. */
+		if (read(rg->repeat_fd, &ticks, sizeof(ticks)) == sizeof(ticks) &&
+				rg->repeat_key && rg->repeat_seat) {
+			nudge(rg, rg->repeat_seat, rg->repeat_key);
+		}
+	}
+
+	return true;
+}
+
+enum region_result region_select(const struct region_options *opt, struct region_pick *out) {
+	struct region rg = { .opt = opt, .repeat_fd = -1 };
 	enum region_result result = REGION_ERROR;
 	struct output *o, *o_next;
 	struct seat *seat, *seat_next;
@@ -1074,7 +1331,7 @@ enum region_result region_select(bool cursor, const char *font, bool hints, stru
 
 	/* Freeze every monitor before anything of ours is on screen. */
 	wl_list_for_each_safe(o, o_next, &rg.outputs, link) {
-		if (!output_freeze(o, cursor)) {
+		if (!output_freeze(o, opt->cursor)) {
 			output_destroy(o);
 		}
 	}
@@ -1084,11 +1341,27 @@ enum region_result region_select(bool cursor, const char *font, bool hints, stru
 		goto out;
 	}
 
+	/* Where the windows are, also from before the overlay: it would be one
+	 * of them. Doing without is fine. */
+	if (opt->snap) {
+		char *layout = kwin_query_layout();
+
+		if (layout) {
+			wl_list_for_each(o, &rg.outputs, link) {
+				snap_build(layout, o->name, o->shot->width, o->shot->height, &o->snap);
+			}
+
+			free(layout);
+		}
+	}
+
+	rg.repeat_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+
 	wl_list_for_each(o, &rg.outputs, link) {
 		output_show(o);
 	}
 
-	while (!rg.done && wl_display_dispatch(rg.display) != -1) {
+	while (!rg.done && pump(&rg)) {
 		/* Everything happens in the listeners. */
 	}
 
@@ -1102,8 +1375,10 @@ enum region_result region_select(bool cursor, const char *font, bool hints, stru
 		result = REGION_CANCELLED;
 	}
 	else {
-		*out = image_crop(rg.target->shot, rg.sel);
-		result = *out ? REGION_OK : REGION_ERROR;
+		out->image = image_crop(rg.target->shot, rg.sel);
+		out->output = strdup(rg.target->name);
+		out->rect = rg.sel;
+		result = out->image ? REGION_OK : REGION_ERROR;
 	}
 
 out:
@@ -1113,6 +1388,10 @@ out:
 
 	wl_list_for_each_safe(seat, seat_next, &rg.seats, link) {
 		seat_destroy(seat);
+	}
+
+	if (rg.repeat_fd >= 0) {
+		close(rg.repeat_fd);
 	}
 
 	if (rg.shape_manager) {

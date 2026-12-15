@@ -26,6 +26,8 @@ wayland_client = dependency('wayland-client')
 wayland_protocols = dependency('wayland-protocols', version: '>=1.39')
 cairo = dependency('cairo')
 libpng = dependency('libpng')
+libjpeg = dependency('libjpeg')
+libwebp = dependency('libwebp')
 libsystemd = dependency('libsystemd')
 threads = dependency('threads')
 libm = cc.find_library('m', required: false)
@@ -66,14 +68,16 @@ endforeach
 executable(
   'jabo',
   'src/main.c',
+  'src/geom.c',
   'src/image.c',
   'src/kwin.c',
+  'src/notify.c',
   'src/region.c',
   'src/render.c',
   'src/shm.c',
   'src/clipboard.c',
   protocol_sources,
-  dependencies: [wayland_client, cairo, libpng, libsystemd, threads, libm],
+  dependencies: [wayland_client, cairo, libpng, libjpeg, libwebp, libsystemd, threads, libm],
   install: true,
 )
 
@@ -84,8 +88,33 @@ executable(
   'src/render.c',
   'src/image.c',
   include_directories: 'src',
-  dependencies: [cairo, libpng, libm],
+  dependencies: [cairo, libpng, libjpeg, libwebp, libm],
   install: false,
+)
+
+# The parts that can be checked without a screen: pixels and rectangles.
+test(
+  'image',
+  executable(
+    'test-image',
+    'tests/test_image.c',
+    'src/image.c',
+    include_directories: 'src',
+    dependencies: [libpng, libjpeg, libwebp, libm],
+    install: false,
+  ),
+)
+
+test(
+  'geom',
+  executable(
+    'test-geom',
+    'tests/test_geom.c',
+    'src/geom.c',
+    include_directories: 'src',
+    dependencies: [libm],
+    install: false,
+  ),
 )
 
 # KWin only lets a program take screenshots when an installed desktop file

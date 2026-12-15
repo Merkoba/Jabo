@@ -23,6 +23,17 @@ struct render_state {
 	struct rect sel;
 
 	bool hints;              /* show the line of instructions */
+	bool can_snap;           /* a click on a window selects it: say so */
+
+	/* The window a click would select, outlined. */
+	bool snap;
+	struct rect snap_rect;
+
+	/* The magnifier: a close-up of the pixels around one of them, put to
+	 * the side of it that loupe_dx and loupe_dy (1 or -1) point to. */
+	bool loupe;
+	int loupe_x, loupe_y;
+	int loupe_dx, loupe_dy;
 };
 
 /* Fills dst (width * height pixels) with the darkened, drained version of

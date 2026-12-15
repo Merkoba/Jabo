@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <systemd/sd-bus.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "image.h"
@@ -108,17 +109,28 @@ static void explain(const char *method, const sd_bus_error *err, int r) {
 		err->message ? err->message : (*name ? name : strerror(-r)));
 }
 
+static bool bus_open(void) {
+	if (bus) {
+		return true;
+	}
+
+	int r = sd_bus_open_user(&bus);
+
+	if (r < 0) {
+		bus = NULL;
+		complain("could not connect to the session bus: %s", strerror(-r));
+		return false;
+	}
+
+	return true;
+}
+
 static struct image *capture(const char *method, const char *screen,
 		const struct options *opt) {
 	int r;
 
-	if (!bus) {
-		r = sd_bus_open_user(&bus);
-
-		if (r < 0) {
-			complain("could not connect to the session bus: %s", strerror(-r));
-			return NULL;
-		}
+	if (!bus_open()) {
+		return NULL;
 	}
 
 	int fds[2];
@@ -271,6 +283,180 @@ struct image *kwin_capture_window(bool cursor, bool decoration, bool shadow) {
 struct image *kwin_capture_workspace(bool cursor) {
 	struct options opt = { .cursor = cursor };
 	return capture("CaptureWorkspace", NULL, &opt);
+}
+
+/* ------------------------------------------------------------------------
+ * The layout: asked through a script, answered with a call back to us
+ * --------------------------------------------------------------------- */
+
+#define LAYOUT_PATH "/jabo"
+#define LAYOUT_IFACE "org.jabo.Layout"
+#define LAYOUT_TIMEOUT_USEC (400 * 1000)
+
+static const char layout_script[] =
+	"(function () {\n"
+	"    var lines = [];\n"
+	"    var screens = workspace.screens;\n"
+	"    for (var i = 0; i < screens.length; i++) {\n"
+	"        var g = screens[i].geometry;\n"
+	"        lines.push(['S', g.x, g.y, g.width, g.height, screens[i].name].join('\\t'));\n"
+	"    }\n"
+	"    var here = workspace.currentDesktop;\n"
+	"    var activity = workspace.currentActivity;\n"
+	"    var list = workspace.stackingOrder;\n"
+	"    for (var i = list.length - 1; i >= 0; i--) {\n"
+	"        try {\n"
+	"            var w = list[i];\n"
+	"            if (w.deleted || w.minimized || w.hidden === true) continue;\n"
+	"            if (!(w.normalWindow || w.dialog || w.utility || w.toolbar || w.dock ||\n"
+	"                    w.menu || w.popupMenu || w.dropdownMenu)) continue;\n"
+	"            if (!w.onAllDesktops && w.desktops.length > 0) {\n"
+	"                var on = false;\n"
+	"                for (var j = 0; j < w.desktops.length; j++) {\n"
+	"                    if (w.desktops[j] === here) on = true;\n"
+	"                }\n"
+	"                if (!on) continue;\n"
+	"            }\n"
+	"            if (w.activities.length > 0) {\n"
+	"                var there = false;\n"
+	"                for (var j = 0; j < w.activities.length; j++) {\n"
+	"                    if (w.activities[j] === activity) there = true;\n"
+	"                }\n"
+	"                if (!there) continue;\n"
+	"            }\n"
+	"            var f = w.frameGeometry;\n"
+	"            lines.push(['W', f.x, f.y, f.width, f.height].join('\\t'));\n"
+	"        } catch (e) {}\n"
+	"    }\n"
+	"    callDBus('%s', '" LAYOUT_PATH "', '" LAYOUT_IFACE "', 'Report', lines.join('\\n'));\n"
+	"})();\n";
+
+static int layout_report(sd_bus_message *msg, void *userdata, sd_bus_error *err) {
+	char **text = userdata;
+	const char *report = NULL;
+	(void)err;
+
+	int r = sd_bus_message_read(msg, "s", &report);
+
+	if (r < 0) {
+		return r;
+	}
+
+	if (!*text) {
+		*text = strdup(report);
+	}
+
+	return sd_bus_reply_method_return(msg, "");
+}
+
+static const sd_bus_vtable layout_vtable[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("Report", "s", "", layout_report, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_VTABLE_END,
+};
+
+static uint64_t now_usec(void) {
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+}
+
+char *kwin_query_layout(void) {
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	const char *unique = NULL;
+	char *text = NULL, *path = NULL, *plugin = NULL, *object = NULL;
+	sd_bus_slot *slot = NULL;
+	sd_bus_message *reply = NULL;
+	bool loaded = false;
+	int32_t id = -1;
+
+	if (!runtime || !*runtime || !bus_open() || sd_bus_get_unique_name(bus, &unique) < 0) {
+		return NULL;
+	}
+
+	if (asprintf(&plugin, "jabo-layout-%ld", (long)getpid()) < 0) {
+		plugin = NULL;
+		goto out;
+	}
+
+	if (asprintf(&path, "%s/%s.js", runtime, plugin) < 0) {
+		path = NULL;
+		goto out;
+	}
+
+	FILE *fp = fopen(path, "w");
+
+	if (!fp) {
+		goto out;
+	}
+
+	fprintf(fp, layout_script, unique);
+
+	if (fclose(fp) != 0) {
+		goto out;
+	}
+
+	if (sd_bus_add_object_vtable(bus, &slot, LAYOUT_PATH, LAYOUT_IFACE, layout_vtable, &text) < 0) {
+		goto out;
+	}
+
+	if (sd_bus_call_method(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+			"loadScript", NULL, &reply, "ss", path, plugin) < 0 ||
+			sd_bus_message_read(reply, "i", &id) < 0 || id < 0) {
+		goto out;
+	}
+
+	loaded = true;
+
+	if (asprintf(&object, "/Scripting/Script%d", id) < 0) {
+		object = NULL;
+		goto out;
+	}
+
+	if (sd_bus_call_method(bus, "org.kde.KWin", object, "org.kde.kwin.Script",
+			"run", NULL, NULL, "") < 0) {
+		goto out;
+	}
+
+	/* The script calls back whenever KWin gets to it. Not for long: this is
+	 * between the freeze and the overlay, and the windows are a nicety. */
+	uint64_t deadline = now_usec() + LAYOUT_TIMEOUT_USEC;
+
+	while (!text) {
+		int r = sd_bus_process(bus, NULL);
+
+		if (r < 0) {
+			break;
+		}
+
+		if (r > 0) {
+			continue;
+		}
+
+		uint64_t now = now_usec();
+
+		if (now >= deadline || sd_bus_wait(bus, deadline - now) < 0) {
+			break;
+		}
+	}
+
+out:
+	if (loaded) {
+		sd_bus_call_method(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+			"unloadScript", NULL, NULL, "s", plugin);
+	}
+
+	if (path) {
+		unlink(path);
+	}
+
+	sd_bus_message_unref(reply);
+	sd_bus_slot_unref(slot);
+	free(object);
+	free(path);
+	free(plugin);
+	return text;
 }
 
 void kwin_close(void) {

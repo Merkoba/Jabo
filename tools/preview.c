@@ -172,9 +172,20 @@ int main(int argc, char **argv) {
 	s.hover = true;
 	s.hover_x = 0.42 * w;
 	s.hover_y = 0.40 * h;
+	s.loupe = true;
+	s.loupe_x = (int)s.hover_x;
+	s.loupe_y = (int)s.hover_y;
+	s.loupe_dx = s.loupe_dy = 1;
 	failed |= shoot(argv[1], "hover", shot, backdrop, &s, NULL);
 	s.hints = true;
 	failed |= shoot(argv[1], "hover-hints", shot, backdrop, &s, NULL);
+
+	/* Over a window that a click would select: the first of the two in the
+	 * fake desktop. */
+	s.can_snap = true;
+	s.snap = true;
+	s.snap_rect = (struct rect){ (int)(0.08 * w), (int)(0.10 * h), (int)(0.46 * w), (int)(0.62 * h) };
+	failed |= shoot(argv[1], "snap-hints", shot, backdrop, &s, NULL);
 
 	s = base;
 	s.selecting = true;
@@ -182,6 +193,19 @@ int main(int argc, char **argv) {
 	failed |= shoot(argv[1], "select", shot, backdrop, &s, NULL);
 	s.hints = true;
 	failed |= shoot(argv[1], "select-hints", shot, backdrop, &s, NULL);
+
+	/* In the middle of pulling a corner: the magnifier sits beside it, on
+	 * whichever side is away from the rectangle. */
+	s.hints = false;
+	s.loupe = true;
+	s.loupe_x = s.sel.x + s.sel.w - 1;
+	s.loupe_y = s.sel.y + s.sel.h - 1;
+	s.loupe_dx = s.loupe_dy = 1;
+	failed |= shoot(argv[1], "drag", shot, backdrop, &s, NULL);
+	s.loupe_x = s.sel.x;
+	s.loupe_y = s.sel.y;
+	s.loupe_dx = s.loupe_dy = -1;
+	failed |= shoot(argv[1], "drag-back", shot, backdrop, &s, NULL);
 
 	s = base;
 	s.selecting = true;

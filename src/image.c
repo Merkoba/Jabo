@@ -1,8 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <png.h>
 #include <setjmp.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+
+#include <jpeglib.h>
+#include <webp/encode.h>
 
 #include "image.h"
 
@@ -340,4 +345,201 @@ fail:
 	free(mb.data);
 	complain("could not encode the PNG");
 	return false;
+}
+
+/* ------------------------------------------------------------------------
+ * The other formats
+ * --------------------------------------------------------------------- */
+
+bool image_format_from_name(const char *name, enum image_format *out) {
+	if (strcasecmp(name, "png") == 0) {
+		*out = IMAGE_PNG;
+	}
+	else if (strcasecmp(name, "jpg") == 0 || strcasecmp(name, "jpeg") == 0) {
+		*out = IMAGE_JPEG;
+	}
+	else if (strcasecmp(name, "webp") == 0) {
+		*out = IMAGE_WEBP;
+	}
+	else {
+		return false;
+	}
+
+	return true;
+}
+
+bool image_format_from_path(const char *path, enum image_format *out) {
+	const char *slash = strrchr(path, '/');
+	const char *dot = strrchr(slash ? slash + 1 : path, '.');
+
+	return dot && image_format_from_name(dot + 1, out);
+}
+
+const char *image_format_extension(enum image_format format) {
+	switch (format) {
+	case IMAGE_JPEG:
+		return "jpg";
+	case IMAGE_WEBP:
+		return "webp";
+	default:
+		return "png";
+	}
+}
+
+/* Undoes the premultiplication of one pixel into R, G, B, A bytes. */
+static void straight_rgba(uint32_t p, uint8_t *dst) {
+	uint32_t a = p >> 24;
+	uint32_t r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
+
+	if (a != 0 && a != 255) {
+		r = r * 255 / a;
+		g = g * 255 / a;
+		b = b * 255 / a;
+		r = r > 255 ? 255 : r;
+		g = g > 255 ? 255 : g;
+		b = b > 255 ? 255 : b;
+	}
+
+	dst[0] = (uint8_t)r;
+	dst[1] = (uint8_t)g;
+	dst[2] = (uint8_t)b;
+	dst[3] = (uint8_t)a;
+}
+
+struct jpeg_failure {
+	struct jpeg_error_mgr mgr;
+	jmp_buf jump;
+};
+
+static void jpeg_bail(j_common_ptr cinfo) {
+	struct jpeg_failure *failure = (struct jpeg_failure *)cinfo->err;
+	longjmp(failure->jump, 1);
+}
+
+static bool encode_jpeg(const struct image *img, int quality, uint8_t **out, size_t *out_len) {
+	struct jpeg_compress_struct cinfo;
+	struct jpeg_failure failure;
+	unsigned char *data = NULL;
+	unsigned long len = 0;
+	uint8_t *row = malloc((size_t)img->width * 3);
+
+	if (!row) {
+		complain("could not encode the JPEG");
+		return false;
+	}
+
+	cinfo.err = jpeg_std_error(&failure.mgr);
+	failure.mgr.error_exit = jpeg_bail;
+
+	if (setjmp(failure.jump)) {
+		jpeg_destroy_compress(&cinfo);
+		free(row);
+		free(data);
+		complain("could not encode the JPEG");
+		return false;
+	}
+
+	jpeg_create_compress(&cinfo);
+	jpeg_mem_dest(&cinfo, &data, &len);
+
+	cinfo.image_width = (JDIMENSION)img->width;
+	cinfo.image_height = (JDIMENSION)img->height;
+	cinfo.input_components = 3;
+	cinfo.in_color_space = JCS_RGB;
+	jpeg_set_defaults(&cinfo);
+	jpeg_set_quality(&cinfo, quality, TRUE);
+
+	/* Full colour resolution: halving it smears the edges of text, which is
+	 * most of what a screenshot is. */
+	cinfo.comp_info[0].h_samp_factor = 1;
+	cinfo.comp_info[0].v_samp_factor = 1;
+	jpeg_start_compress(&cinfo, TRUE);
+
+	for (int y = 0; y < img->height; y++) {
+		const uint32_t *src = img->px + (size_t)y * img->width;
+		uint8_t *dst = row;
+
+		for (int x = 0; x < img->width; x++) {
+			/* Premultiplied over white: the colour plus what shows through. */
+			uint32_t p = src[x], rest = 255 - (p >> 24);
+			uint32_t r = ((p >> 16) & 0xff) + rest;
+			uint32_t g = ((p >> 8) & 0xff) + rest;
+			uint32_t b = (p & 0xff) + rest;
+
+			*dst++ = (uint8_t)(r > 255 ? 255 : r);
+			*dst++ = (uint8_t)(g > 255 ? 255 : g);
+			*dst++ = (uint8_t)(b > 255 ? 255 : b);
+		}
+
+		JSAMPROW rows[1] = { row };
+		jpeg_write_scanlines(&cinfo, rows, 1);
+	}
+
+	jpeg_finish_compress(&cinfo);
+	jpeg_destroy_compress(&cinfo);
+	free(row);
+	*out = data;
+	*out_len = len;
+	return true;
+}
+
+static bool encode_webp(const struct image *img, int quality, uint8_t **out, size_t *out_len) {
+	if (img->width > WEBP_MAX_DIMENSION || img->height > WEBP_MAX_DIMENSION) {
+		complain("a WebP image cannot be larger than %d pixels a side, this one is %dx%d",
+			WEBP_MAX_DIMENSION, img->width, img->height);
+
+		return false;
+	}
+
+	size_t count = (size_t)img->width * img->height;
+	uint8_t *rgba = malloc(count * 4);
+
+	if (!rgba) {
+		complain("could not encode the WebP");
+		return false;
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		straight_rgba(img->px[i], rgba + i * 4);
+	}
+
+	uint8_t *encoded = NULL;
+	size_t len = quality >= 100 ?
+		WebPEncodeLosslessRGBA(rgba, img->width, img->height, img->width * 4, &encoded) :
+		WebPEncodeRGBA(rgba, img->width, img->height, img->width * 4, (float)quality, &encoded);
+
+	free(rgba);
+
+	/* Handed back in memory of our own, so that the caller can free() it
+	 * like the other formats. */
+	uint8_t *copy = len > 0 ? malloc(len) : NULL;
+
+	if (copy) {
+		memcpy(copy, encoded, len);
+	}
+
+	WebPFree(encoded);
+
+	if (!copy) {
+		complain("could not encode the WebP");
+		return false;
+	}
+
+	*out = copy;
+	*out_len = len;
+	return true;
+}
+
+bool image_encode(const struct image *img, enum image_format format, int quality,
+		uint8_t **out, size_t *out_len) {
+	quality = clampi(quality, 1, 100);
+
+	switch (format) {
+	case IMAGE_JPEG:
+		return encode_jpeg(img, quality, out, out_len);
+	case IMAGE_WEBP:
+		return encode_webp(img, quality, out, out_len);
+	default:
+		return image_encode_png(img, out, out_len);
+	}
 }

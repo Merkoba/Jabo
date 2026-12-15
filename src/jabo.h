@@ -10,7 +10,7 @@ struct rect {
 	int x, y, w, h;
 };
 
-#define RECTLIST_MAX 12
+#define RECTLIST_MAX 16
 
 struct rectlist {
 	int n;

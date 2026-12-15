@@ -6,26 +6,38 @@
 
 #include "render.h"
 
-/* The palette: bone for linework, dried blood for the jewels, ink for
- * anything that has to sit behind them. */
+/* The palette: bone for linework, ink for anything that has to sit behind
+ * it, paper for text. */
 #define BONE 0.905, 0.855, 0.745
-#define BLOOD 0.70, 0.06, 0.14
-#define EMBER 0.93, 0.30, 0.28
+#define PAPER 0.96, 0.95, 0.93
 #define INK 0.035, 0.028, 0.045
 
 /* The instructions, shown only when asked for: one line before there is a
- * selection, another once there is one. */
-static const char *const hover_hints[] = {
-	"DRAG TO SELECT",
-	"ESC TO CANCEL",
+ * selection, another once there is one. Each is a key and what it does. */
+struct hint {
+	const char *key, *label;
 };
 
-static const char *const selection_hints[] = {
-	"DRAG TO ADJUST",
-	"ENTER, CTRL+S OR DOUBLE CLICK TO CAPTURE",
-	"ESC TO CANCEL",
+static const struct hint hover_hints[] = {
+	{ "Drag", "to select" },
+	{ "Esc", "to cancel" },
 };
 
+static const struct hint hover_snap_hints[] = {
+	{ "Drag", "to select" },
+	{ "Click", "a window to select it" },
+	{ "Esc", "to cancel" },
+};
+
+static const struct hint selection_hints[] = {
+	{ "Drag", "to adjust" },
+	{ "Arrows", "to move" },
+	{ "Ctrl+Arrows", "to resize" },
+	{ "Enter", "to capture" },
+	{ "Esc", "to cancel" },
+};
+
+#define HINTS_MAX 6
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 /* ------------------------------------------------------------------------
@@ -63,18 +75,13 @@ void render_backdrop(const struct image *shot, uint32_t *dst) {
 		for (int x = 0; x < w; x++) {
 			uint32_t p = src[x];
 			uint32_t r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
-			uint32_t lum = (r * 77 + g * 150 + b * 29) >> 8;
 
-			/* Drain most of the colour... */
-			r = (lum * 176 + r * 80) >> 8;
-			g = (lum * 176 + g * 80) >> 8;
-			b = (lum * 176 + b * 80) >> 8;
-
-			/* ...then sink it into a cold dark, a touch violet. */
+			/* Darken every channel alike, so the colours stay what they
+			 * were and only the brightness drops. */
 			uint32_t v = ((uint32_t)vx[x] * vy[y]) >> 8;
 			r = (r * 156 * v) >> 16;
-			g = (g * 150 * v) >> 16;
-			b = (b * 172 * v) >> 16;
+			g = (g * 156 * v) >> 16;
+			b = (b * 156 * v) >> 16;
 
 			out[x] = 0xff000000u | (r << 16) | (g << 8) | b;
 		}
@@ -101,29 +108,6 @@ static void lozenge(cairo_t *cr, double cx, double cy, double rx, double ry) {
 	cairo_close_path(cr);
 }
 
-/* A small blood-red gem with a bone rim. */
-static void jewel(cairo_t *cr, const struct render_state *s, double cx, double cy, double r) {
-	double lw = line_width(s);
-
-	lozenge(cr, cx, cy, r + lw, r + lw);
-	cairo_set_source_rgba(cr, INK, 0.75);
-	cairo_fill(cr);
-
-	lozenge(cr, cx, cy, r, r);
-	cairo_set_source_rgb(cr, BLOOD);
-	cairo_fill_preserve(cr);
-	cairo_set_source_rgb(cr, BONE);
-	cairo_set_line_width(cr, lw);
-	cairo_stroke(cr);
-
-	/* A glint on the upper left facet. */
-	cairo_move_to(cr, cx - r * 0.45, cy - r * 0.05);
-	cairo_line_to(cr, cx - r * 0.05, cy - r * 0.45);
-	cairo_set_source_rgba(cr, EMBER, 0.9);
-	cairo_set_line_width(cr, lw);
-	cairo_stroke(cr);
-}
-
 static void add_rect(struct rectlist *list, const struct render_state *s,
 		double x, double y, double w, double h) {
 	int x0 = clampi((int)floor(x), 0, s->width);
@@ -142,7 +126,7 @@ static void add_rect(struct rectlist *list, const struct render_state *s,
  * Text
  * --------------------------------------------------------------------- */
 
-static void set_font(cairo_t *cr, const struct render_state *s, double size) {
+static void set_font(cairo_t *cr, const struct render_state *s, double size, bool bold) {
 	cairo_font_options_t *opts = cairo_font_options_create();
 	cairo_font_options_set_antialias(opts, CAIRO_ANTIALIAS_GRAY);
 	cairo_font_options_set_hint_style(opts, CAIRO_HINT_STYLE_SLIGHT);
@@ -150,168 +134,257 @@ static void set_font(cairo_t *cr, const struct render_state *s, double size) {
 	cairo_set_font_options(cr, opts);
 	cairo_font_options_destroy(opts);
 
-	cairo_select_font_face(cr, s->font ? s->font : "serif",
-		CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_select_font_face(cr, s->font ? s->font : "sans-serif",
+		CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
 
 	cairo_set_font_size(cr, size);
 }
 
-static int utf8_len(unsigned char c) {
-	if (c < 0x80) {
-		return 1;
-	}
+static double text_width(cairo_t *cr, const char *text) {
+	cairo_text_extents_t ext;
 
-	if ((c & 0xe0) == 0xc0) {
-		return 2;
-	}
-
-	if ((c & 0xf0) == 0xe0) {
-		return 3;
-	}
-
-	return 4;
-}
-
-/* Measures, and optionally draws, text with extra space between the
- * letters. Returns the width without the trailing gap. */
-static double tracked_text(cairo_t *cr, const char *text, double tracking,
-		bool draw, double x, double y) {
-	double w = 0.0;
-	bool any = false;
-
-	while (*text) {
-		char glyph[8] = {0};
-		int n = utf8_len((unsigned char)*text);
-
-		for (int i = 0; i < n && text[i]; i++) {
-			glyph[i] = text[i];
-		}
-
-		cairo_text_extents_t ext;
-		cairo_text_extents(cr, glyph, &ext);
-
-		if (draw) {
-			cairo_move_to(cr, x + w, y);
-			cairo_show_text(cr, glyph);
-		}
-
-		w += ext.x_advance + tracking;
-		text += strlen(glyph);
-		any = true;
-	}
-
-	return any ? w - tracking : 0.0;
+	cairo_text_extents(cr, text, &ext);
+	return ext.x_advance;
 }
 
 /* ------------------------------------------------------------------------
- * Plaques: the pointed dark tablets that carry text
+ * Plaques: the plain dark labels that carry text
  * --------------------------------------------------------------------- */
 
 struct plaque {
-	double x, y, w, h; /* outer box, tips included */
-	double size, tracking, gap, pad, tip;
-	double widths[4];
+	double x, y, w, h;
+	double size, gap, space, pad;
+	double keys[HINTS_MAX], labels[HINTS_MAX];
 	int count;
 };
 
+/* A plaque holds a row of hints: each a key in bold and, more quietly, what
+ * it does. A hint without a label is just text. */
 static struct plaque plaque_measure(cairo_t *cr, const struct render_state *s,
-		const char *const *parts, int count, double size, double tracking) {
+		const struct hint *hints, int count, double size) {
 	double u = s->scale;
 	struct plaque p = {
 		.size = size * u,
-		.tracking = tracking * u,
-		.gap = 24.0 * u,
-		.pad = 9.0 * u,
-		.count = count > 4 ? 4 : count,
+		.gap = 1.7 * size * u,
+		.space = 0.38 * size * u,
+		.pad = 0.95 * size * u,
+		.count = count > HINTS_MAX ? HINTS_MAX : count,
 	};
-
-	set_font(cr, s, p.size);
 
 	double content = 0.0;
 
 	for (int i = 0; i < p.count; i++) {
-		p.widths[i] = tracked_text(cr, parts[i], p.tracking, false, 0, 0);
-		content += p.widths[i];
+		set_font(cr, s, p.size, hints[i].label != NULL);
+		p.keys[i] = text_width(cr, hints[i].key);
+		content += p.keys[i];
+
+		if (hints[i].label) {
+			set_font(cr, s, p.size, false);
+			p.labels[i] = text_width(cr, hints[i].label);
+			content += p.space + p.labels[i];
+		}
 	}
 
 	content += p.gap * (p.count - 1);
-	p.h = floor(p.size * 2.1);
-	p.tip = floor(p.h * 0.5);
-	p.w = ceil(content + 2.0 * (p.pad + p.tip));
+	p.h = floor(p.size * 2.2);
+	p.w = ceil(content + 2.0 * p.pad);
 	return p;
 }
 
-static void plaque_path(cairo_t *cr, const struct plaque *p, double inset) {
-	double x0 = p->x + inset * 1.6, x1 = p->x + p->w - inset * 1.6;
-	double y0 = p->y + inset, y1 = p->y + p->h - inset;
-	double ym = p->y + p->h * 0.5;
-	double tip = p->tip - inset * 0.6;
+static void rounded(cairo_t *cr, double x, double y, double w, double h, double r) {
+	const double quarter = 1.5707963267948966;
 
-	cairo_move_to(cr, x0 + tip, y0);
-	cairo_line_to(cr, x1 - tip, y0);
-	cairo_line_to(cr, x1, ym);
-	cairo_line_to(cr, x1 - tip, y1);
-	cairo_line_to(cr, x0 + tip, y1);
-	cairo_line_to(cr, x0, ym);
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, x + w - r, y + r, r, -quarter, 0);
+	cairo_arc(cr, x + w - r, y + h - r, r, 0, quarter);
+	cairo_arc(cr, x + r, y + h - r, r, quarter, 2 * quarter);
+	cairo_arc(cr, x + r, y + r, r, 2 * quarter, 3 * quarter);
 	cairo_close_path(cr);
 }
 
 static void plaque_draw(cairo_t *cr, const struct render_state *s,
-		const struct plaque *p, const char *const *parts) {
-	double u = s->scale, lw = line_width(s);
-	double ym = p->y + p->h * 0.5;
+		const struct plaque *p, const struct hint *hints) {
+	rounded(cr, p->x, p->y, p->w, p->h, 5.0 * s->scale);
+	cairo_set_source_rgba(cr, INK, 0.86);
+	cairo_fill(cr);
 
-	plaque_path(cr, p, 0.5 * lw);
-	cairo_set_source_rgba(cr, INK, 0.90);
-	cairo_fill_preserve(cr);
-	cairo_set_source_rgba(cr, BONE, 0.85);
-	cairo_set_line_width(cr, lw);
-	cairo_stroke(cr);
-
-	plaque_path(cr, p, 0.5 * lw + 3.0 * u);
-	cairo_set_source_rgba(cr, BONE, 0.22);
-	cairo_set_line_width(cr, lw);
-	cairo_stroke(cr);
-
-	jewel(cr, s, p->x + 0.5 * lw, ym, 3.2 * u);
-	jewel(cr, s, p->x + p->w - 0.5 * lw, ym, 3.2 * u);
-
-	set_font(cr, s, p->size);
-
-	double x = p->x + p->tip + p->pad;
-	double baseline = ym + p->size * 0.36;
+	double x = p->x + p->pad;
+	double baseline = p->y + p->h * 0.5 + p->size * 0.36;
 
 	for (int i = 0; i < p->count; i++) {
-		cairo_set_source_rgb(cr, BONE);
-		tracked_text(cr, parts[i], p->tracking, true, x, baseline);
-		x += p->widths[i];
+		set_font(cr, s, p->size, hints[i].label != NULL);
+		cairo_set_source_rgb(cr, PAPER);
+		cairo_move_to(cr, x, baseline);
+		cairo_show_text(cr, hints[i].key);
+		x += p->keys[i];
 
-		if (i + 1 < p->count) {
-			lozenge(cr, x + p->gap * 0.5, ym, 2.6 * u, 2.6 * u);
-			cairo_set_source_rgb(cr, BLOOD);
-			cairo_fill(cr);
-			x += p->gap;
+		if (hints[i].label) {
+			set_font(cr, s, p->size, false);
+			cairo_set_source_rgba(cr, PAPER, 0.72);
+			cairo_move_to(cr, x + p->space, baseline);
+			cairo_show_text(cr, hints[i].label);
+			x += p->space + p->labels[i];
 		}
+
+		x += p->gap;
 	}
 }
 
 static void plaque_bounds(struct rectlist *list, const struct render_state *s,
 		const struct plaque *p) {
-	double m = 6.0 * s->scale + 2.0;
+	double m = 2.0;
 	add_rect(list, s, p->x - m, p->y - m, p->w + 2.0 * m, p->h + 2.0 * m);
+}
+
+/* The line of instructions for the state the overlay is in. */
+static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s,
+		const struct hint **hints) {
+	int count;
+
+	if (s->selecting) {
+		*hints = selection_hints;
+		count = COUNT(selection_hints);
+	}
+	else if (s->can_snap) {
+		*hints = hover_snap_hints;
+		count = COUNT(hover_snap_hints);
+	}
+	else {
+		*hints = hover_hints;
+		count = COUNT(hover_hints);
+	}
+
+	struct plaque p = plaque_measure(cr, s, *hints, count, 13.0);
+	p.x = floor((s->width - p.w) * 0.5);
+	p.y = floor(s->height - 64.0 * s->scale - p.h);
+	return p;
+}
+
+/* ------------------------------------------------------------------------
+ * The window a click would select
+ * --------------------------------------------------------------------- */
+
+static void snap_draw(cairo_t *cr, const struct render_state *s) {
+	double lw = line_width(s);
+	double x = s->snap_rect.x, y = s->snap_rect.y;
+	double w = s->snap_rect.w, h = s->snap_rect.h;
+
+	/* Inside the window's own edge, so that it never spills onto the
+	 * neighbours: a dark line to stand on, a light one on top. */
+	cairo_set_line_width(cr, lw);
+	cairo_rectangle(cr, x + lw * 1.5, y + lw * 1.5, w - lw * 3.0, h - lw * 3.0);
+	cairo_set_source_rgba(cr, INK, 0.55);
+	cairo_stroke(cr);
+	cairo_rectangle(cr, x + lw * 0.5, y + lw * 0.5, w - lw, h - lw);
+	cairo_set_source_rgba(cr, BONE, 0.80);
+	cairo_stroke(cr);
+}
+
+static void snap_bounds(const struct render_state *s, struct rectlist *out) {
+	double t = 2.0 * line_width(s) + 1.0;
+	double x = s->snap_rect.x, y = s->snap_rect.y;
+	double w = s->snap_rect.w, h = s->snap_rect.h;
+
+	add_rect(out, s, x, y, w, t);
+	add_rect(out, s, x, y + h - t, w, t);
+	add_rect(out, s, x, y, t, h);
+	add_rect(out, s, x + w - t, y, t, h);
+}
+
+/* ------------------------------------------------------------------------
+ * The magnifier
+ * --------------------------------------------------------------------- */
+
+/* How many screen pixels it shows across; odd, so that one is the middle. */
+#define LOUPE_PIXELS 15
+
+struct loupe {
+	double x, y, size, cell;
+};
+
+static struct loupe loupe_place(const struct render_state *s) {
+	double u = s->scale;
+	struct loupe l;
+
+	l.cell = floor(6.0 * u + 0.5);
+	l.cell = l.cell < 2.0 ? 2.0 : l.cell;
+	l.size = l.cell * LOUPE_PIXELS;
+
+	/* Off to one side of the pixel it shows, and to the other side instead
+	 * where the screen ends. */
+	double away = floor(26.0 * u), edge = floor(6.0 * u);
+	double cx = s->loupe_x + 0.5, cy = s->loupe_y + 0.5;
+
+	l.x = s->loupe_dx < 0 ? cx - away - l.size : cx + away;
+	l.y = s->loupe_dy < 0 ? cy - away - l.size : cy + away;
+
+	if (l.x + l.size > s->width - edge) {
+		l.x = cx - away - l.size;
+	}
+	else if (l.x < edge) {
+		l.x = cx + away;
+	}
+
+	if (l.y + l.size > s->height - edge) {
+		l.y = cy - away - l.size;
+	}
+	else if (l.y < edge) {
+		l.y = cy + away;
+	}
+
+	l.x = floor(l.x);
+	l.y = floor(l.y);
+	return l;
+}
+
+static void loupe_draw(cairo_t *cr, const struct render_state *s) {
+	struct loupe l = loupe_place(s);
+	double lw = line_width(s);
+	int half = LOUPE_PIXELS / 2;
+
+	cairo_save(cr);
+	cairo_rectangle(cr, l.x, l.y, l.size, l.size);
+	cairo_clip(cr);
+	cairo_set_source_rgb(cr, INK);
+	cairo_paint(cr);
+
+	/* The screenshot, blown up with hard-edged pixels. */
+	cairo_translate(cr, l.x, l.y);
+	cairo_scale(cr, l.cell, l.cell);
+	cairo_set_source_surface(cr, s->bright, -(s->loupe_x - half), -(s->loupe_y - half));
+	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+	cairo_paint(cr);
+	cairo_restore(cr);
+
+	/* The pixel in the middle is the one under the pointer. */
+	double mx = l.x + half * l.cell, my = l.y + half * l.cell;
+
+	cairo_set_line_width(cr, lw);
+	cairo_rectangle(cr, mx - lw * 1.5, my - lw * 1.5, l.cell + lw * 3.0, l.cell + lw * 3.0);
+	cairo_set_source_rgba(cr, INK, 0.8);
+	cairo_stroke(cr);
+	cairo_rectangle(cr, mx - lw * 0.5, my - lw * 0.5, l.cell + lw, l.cell + lw);
+	cairo_set_source_rgb(cr, PAPER);
+	cairo_stroke(cr);
+
+	cairo_rectangle(cr, l.x - lw * 1.5, l.y - lw * 1.5, l.size + lw * 3.0, l.size + lw * 3.0);
+	cairo_set_source_rgba(cr, INK, 0.65);
+	cairo_stroke(cr);
+	cairo_rectangle(cr, l.x - lw * 0.5, l.y - lw * 0.5, l.size + lw, l.size + lw);
+	cairo_set_source_rgba(cr, BONE, 0.75);
+	cairo_stroke(cr);
+}
+
+static void loupe_bounds(const struct render_state *s, struct rectlist *out) {
+	struct loupe l = loupe_place(s);
+	double m = 2.0 * line_width(s) + 1.0;
+
+	add_rect(out, s, l.x - m, l.y - m, l.size + 2.0 * m, l.size + 2.0 * m);
 }
 
 /* ------------------------------------------------------------------------
  * Hover: the reticle and its guides
  * --------------------------------------------------------------------- */
-
-static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s,
-		const char *const *parts, int count) {
-	struct plaque p = plaque_measure(cr, s, parts, count, 10.0, 2.2);
-	p.x = floor((s->width - p.w) * 0.5);
-	p.y = floor(s->height - 64.0 * s->scale - p.h);
-	return p;
-}
 
 static void hover_draw(cairo_t *cr, const struct render_state *s) {
 	double u = s->scale, lw = line_width(s);
@@ -339,25 +412,10 @@ static void hover_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_set_line_width(cr, lw);
 	cairo_stroke(cr);
 
-	/* Four small thorns where the guides meet the reticle. */
-	static const int dirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-
-	for (int i = 0; i < 4; i++) {
-		double dx = dirs[i][0], dy = dirs[i][1];
-		double bx = x + dx * (gap + 5.0 * u), by = y + dy * (gap + 5.0 * u);
-
-		cairo_move_to(cr, x + dx * (gap - 3.0 * u), y + dy * (gap - 3.0 * u));
-		cairo_line_to(cr, bx + dy * 1.6 * u, by + dx * 1.6 * u);
-		cairo_line_to(cr, bx - dy * 1.6 * u, by - dx * 1.6 * u);
-		cairo_close_path(cr);
-	}
-
-	cairo_set_source_rgb(cr, BLOOD);
-	cairo_fill(cr);
-
 	if (s->hints) {
-		struct plaque p = hint_plaque(cr, s, hover_hints, COUNT(hover_hints));
-		plaque_draw(cr, s, &p, hover_hints);
+		const struct hint *hints;
+		struct plaque p = hint_plaque(cr, s, &hints);
+		plaque_draw(cr, s, &p, hints);
 	}
 }
 
@@ -370,7 +428,8 @@ static void hover_bounds(cairo_t *cr, const struct render_state *s, struct rectl
 	add_rect(out, s, x - m, y - m, 2 * m, 2 * m);
 
 	if (s->hints) {
-		struct plaque p = hint_plaque(cr, s, hover_hints, COUNT(hover_hints));
+		const struct hint *hints;
+		struct plaque p = hint_plaque(cr, s, &hints);
 		plaque_bounds(out, s, &p);
 	}
 }
@@ -386,8 +445,8 @@ static double frame_margin(const struct render_state *s) {
 static struct plaque size_plaque(cairo_t *cr, const struct render_state *s, char *text, size_t len) {
 	snprintf(text, len, "%d \303\227 %d", s->sel.w, s->sel.h);
 
-	const char *parts[] = { text };
-	struct plaque p = plaque_measure(cr, s, parts, 1, 12.5, 1.4);
+	struct hint label = { text, NULL };
+	struct plaque p = plaque_measure(cr, s, &label, 1, 12.0);
 	double u = s->scale, room = 13.0 * u;
 
 	p.x = floor(s->sel.x + (s->sel.w - p.w) * 0.5);
@@ -434,8 +493,9 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 
 	/* Under everything else, so the selection is never hidden by it. */
 	if (s->hints) {
-		struct plaque p = hint_plaque(cr, s, selection_hints, COUNT(selection_hints));
-		plaque_draw(cr, s, &p, selection_hints);
+		const struct hint *hints;
+		struct plaque p = hint_plaque(cr, s, &hints);
+		plaque_draw(cr, s, &p, hints);
 	}
 
 	/* The selection itself: the screenshot, undimmed. */
@@ -489,8 +549,8 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 
 	char text[64];
 	struct plaque p = size_plaque(cr, s, text, sizeof(text));
-	const char *parts[] = { text };
-	plaque_draw(cr, s, &p, parts);
+	struct hint label = { text, NULL };
+	plaque_draw(cr, s, &p, &label);
 }
 
 static void selection_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {
@@ -508,7 +568,8 @@ static void selection_bounds(cairo_t *cr, const struct render_state *s, struct r
 	plaque_bounds(out, s, &p);
 
 	if (s->hints) {
-		struct plaque hint = hint_plaque(cr, s, selection_hints, COUNT(selection_hints));
+		const struct hint *hints;
+		struct plaque hint = hint_plaque(cr, s, &hints);
 		plaque_bounds(out, s, &hint);
 	}
 }
@@ -526,6 +587,14 @@ void render_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *o
 	else if (s->hover) {
 		hover_bounds(cr, s, out);
 	}
+
+	if (s->snap) {
+		snap_bounds(s, out);
+	}
+
+	if (s->loupe) {
+		loupe_bounds(s, out);
+	}
 }
 
 void render_draw(cairo_t *cr, const struct render_state *s) {
@@ -534,10 +603,19 @@ void render_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
 	cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
 
+	/* Under the selection, which may lie across it. */
+	if (s->snap) {
+		snap_draw(cr, s);
+	}
+
 	if (s->selecting) {
 		selection_draw(cr, s);
 	}
 	else if (s->hover) {
 		hover_draw(cr, s);
+	}
+
+	if (s->loupe) {
+		loupe_draw(cr, s);
 	}
 }
