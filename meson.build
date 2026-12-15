@@ -19,8 +19,6 @@ datadir = prefix / get_option('datadir')
 add_project_arguments(
   '-D_GNU_SOURCE',
   '-DJABO_VERSION="@0@"'.format(meson.project_version()),
-  '-DJABO_DATADIR="@0@"'.format(datadir / 'jabo'),
-  '-DJABO_PLAYER="@0@"'.format(get_option('player')),
   language: 'c',
 )
 
@@ -74,7 +72,6 @@ executable(
   'src/render.c',
   'src/shm.c',
   'src/clipboard.c',
-  'src/sound.c',
   protocol_sources,
   dependencies: [wayland_client, cairo, libpng, libsystemd, threads, libm],
   install: true,
@@ -89,23 +86,6 @@ executable(
   include_directories: 'src',
   dependencies: [cairo, libpng, libm],
   install: false,
-)
-
-# The capture sound is synthesised during the build.
-mksound = executable(
-  'mksound',
-  'tools/mksound.c',
-  dependencies: libm,
-  native: true,
-  install: false,
-)
-
-custom_target(
-  'capture-sound',
-  output: 'capture.wav',
-  command: [mksound, '@OUTPUT@'],
-  install: true,
-  install_dir: datadir / 'jabo',
 )
 
 # KWin only lets a program take screenshots when an installed desktop file

@@ -14,7 +14,6 @@
 #include "image.h"
 #include "kwin.h"
 #include "region.h"
-#include "sound.h"
 
 enum {
 	EXIT_OK = 0,
@@ -23,8 +22,7 @@ enum {
 };
 
 enum {
-	OPT_SOUND = 256,
-	OPT_SHADOW,
+	OPT_SHADOW = 256,
 	OPT_NO_DECORATION,
 	OPT_FONT,
 };
@@ -34,10 +32,9 @@ struct config {
 	const char *dir;
 	const char *file;
 	const char *monitor;
-	const char *sound;
 	const char *font;
 	double wait;
-	bool no_save, no_clipboard, no_sound;
+	bool no_save, no_clipboard;
 	bool cursor, shadow, no_decoration;
 };
 
@@ -66,8 +63,6 @@ static void usage(FILE *out) {
 		"  -f, --file FILE      Save to exactly this file instead\n"
 		"  -n, --no-save        Do not write a file\n"
 		"  -c, --no-clipboard   Do not copy the image to the clipboard\n"
-		"  -s, --no-sound       Stay silent\n"
-		"      --sound FILE     Play this sound instead of the built-in one\n"
 		"  -m, --monitor NAME   Monitor to capture in monitor mode (e.g. DP-1)\n"
 		"  -p, --pointer        Include the mouse pointer\n"
 		"  -w, --wait SECONDS   Wait before capturing\n"
@@ -230,17 +225,17 @@ static char *save(const struct config *cfg, const uint8_t *png, size_t len) {
 		struct tm tm;
 
 		localtime_r(&now, &tm);
-		strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &tm);
+		strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M", &tm);
 
-		/* Two captures in the same second get a suffix, nothing is ever
+		/* Two captures in the same minute get a suffix, nothing is ever
 		 * overwritten. */
 		for (int i = 1; i < 1000 && fd < 0; i++) {
 			free(path);
 			path = NULL;
 
 			int r = i == 1 ?
-				asprintf(&path, "%s/jabo_%s.png", dir, stamp) :
-				asprintf(&path, "%s/jabo_%s_%d.png", dir, stamp, i);
+				asprintf(&path, "%s/ss_%s.png", dir, stamp) :
+				asprintf(&path, "%s/ss_%s_%d.png", dir, stamp, i);
 
 			if (r < 0) {
 				path = NULL;
@@ -288,8 +283,6 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 		{ "file", required_argument, NULL, 'f' },
 		{ "no-save", no_argument, NULL, 'n' },
 		{ "no-clipboard", no_argument, NULL, 'c' },
-		{ "no-sound", no_argument, NULL, 's' },
-		{ "sound", required_argument, NULL, OPT_SOUND },
 		{ "monitor", required_argument, NULL, 'm' },
 		{ "pointer", no_argument, NULL, 'p' },
 		{ "wait", required_argument, NULL, 'w' },
@@ -303,7 +296,7 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 
 	int opt;
 
-	while ((opt = getopt_long(argc, argv, "d:f:ncsm:pw:hV", options, NULL)) != -1) {
+	while ((opt = getopt_long(argc, argv, "d:f:ncm:pw:hV", options, NULL)) != -1) {
 		switch (opt) {
 		case 'd':
 			cfg->dir = optarg;
@@ -316,12 +309,6 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 			break;
 		case 'c':
 			cfg->no_clipboard = true;
-			break;
-		case 's':
-			cfg->no_sound = true;
-			break;
-		case OPT_SOUND:
-			cfg->sound = optarg;
 			break;
 		case 'm':
 			cfg->monitor = optarg;
@@ -433,11 +420,6 @@ int main(int argc, char **argv) {
 
 	if (!img) {
 		return EXIT_ERROR;
-	}
-
-	/* The pixels are ours now, so say so before the slower work begins. */
-	if (!cfg.no_sound) {
-		sound_play(cfg.sound);
 	}
 
 	uint8_t *png = NULL;

@@ -2,8 +2,8 @@
 
 A screenshot tool for KDE Plasma on Wayland that stays out of the way.
 
-You press a key, you get a screenshot: saved to disk, copied to the clipboard,
-confirmed by a small bell. No window opens, nothing asks what to do next.
+You press a key, you get a screenshot: saved to disk and copied to the clipboard.
+No window opens, nothing asks what to do next.
 
 There are three modes, meant to be bound to keys:
 
@@ -101,8 +101,6 @@ jabo <mode> [options]
   -f, --file FILE      Save to exactly this file instead
   -n, --no-save        Do not write a file
   -c, --no-clipboard   Do not copy the image to the clipboard
-  -s, --no-sound       Stay silent
-      --sound FILE     Play this sound instead of the built-in one
   -m, --monitor NAME   Monitor to capture in monitor mode (e.g. DP-1)
   -p, --pointer        Include the mouse pointer
   -w, --wait SECONDS   Wait before capturing
@@ -111,7 +109,8 @@ jabo <mode> [options]
       --font FAMILY    Region mode: font of the overlay (default: serif)
 ```
 
-Files are named `jabo_2026-12-14_16-57-29.png` and are never overwritten.
+Files are named `ss_20261214_1657.png` and are never overwritten; a second
+capture in the same minute becomes `ss_20261214_1657_2.png`.
 `<Pictures>` is your XDG pictures folder.
 
 The path of the saved file is printed on standard output, so scripts can pick
@@ -136,8 +135,6 @@ selection was cancelled.
   the clipboard has to stay alive to hand the data out, so after a capture a
   small `jabo-clipboard` process stays in the background. It exits as soon as
   you copy something else.
-- **The sound** is synthesised when Jabo is built (`tools/mksound.c`) and
-  played with PipeWire's `pw-play`.
 
 This makes Jabo KDE-only. The capture code is isolated in `src/kwin.c`, so
 another backend would be a contained piece of work.
@@ -166,10 +163,6 @@ meson setup build
 ninja -C build
 ```
 
-The player for the capture sound can be changed with
-`-Dplayer=/path/to/program`; it is called with the sound file as its only
-argument.
-
 The build also produces `build/jabo-preview`, which renders the overlay into
 PNG files without touching the screen. It is the quick way to work on the
 look, all of which lives in `src/render.c`:
@@ -189,9 +182,8 @@ look, all of which lives in `src/render.c`:
 | `src/render.c` | What the overlay looks like |
 | `src/image.c` | Pixel format conversion, cropping, PNG encoding |
 | `src/clipboard.c` | The background clipboard owner |
-| `src/sound.c` | Starting the player |
 | `src/shm.c` | Shared-memory buffers for the overlay |
-| `tools/` | The sound generator and the overlay preview |
+| `tools/` | The overlay preview |
 
 ## History
 

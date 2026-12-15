@@ -10,7 +10,6 @@
   cairo,
   libpng,
   systemd,
-  pipewire,
 }:
 
 stdenv.mkDerivation {
@@ -21,7 +20,6 @@ stdenv.mkDerivation {
     root = ../.;
     fileset = lib.fileset.unions [
       ../meson.build
-      ../meson_options.txt
       ../src
       ../tools
       ../data
@@ -46,9 +44,6 @@ stdenv.mkDerivation {
 
   # The binary must not be wrapped: KWin authorises screenshots by comparing
   # the caller's executable with the Exec= line of the installed desktop file.
-  mesonFlags = [
-    (lib.mesonOption "player" "${pipewire}/bin/pw-play")
-  ];
 
   meta = {
     description = "Screenshot tool for KDE Plasma on Wayland";
