@@ -68,6 +68,7 @@ endforeach
 executable(
   'jabo',
   'src/main.c',
+  'src/annot.c',
   'src/conf.c',
   'src/geom.c',
   'src/image.c',
@@ -86,6 +87,7 @@ executable(
 executable(
   'jabo-preview',
   'tools/preview.c',
+  'src/annot.c',
   'src/render.c',
   'src/image.c',
   include_directories: 'src',
@@ -102,6 +104,18 @@ test(
     'src/image.c',
     include_directories: 'src',
     dependencies: [libpng, libjpeg, libwebp, libm],
+    install: false,
+  ),
+)
+
+test(
+  'annot',
+  executable(
+    'test-annot',
+    'tests/test_annot.c',
+    'src/annot.c',
+    include_directories: 'src',
+    dependencies: [cairo, libm],
     install: false,
   ),
 )

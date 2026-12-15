@@ -29,6 +29,13 @@ struct region_options {
 	 * overlay names in this format. */
 	bool pick;
 	enum color_format color_format;
+
+	/* What the arrow and the pencil draw with at first: a colour, as
+	 * 0xRRGGBB, if one was set, and how wide a line, in logical pixels.
+	 * Zero for the default width. */
+	bool annotate_color_set;
+	uint32_t annotate_color;
+	double annotate_width;
 };
 
 struct region_pick {

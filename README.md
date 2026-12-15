@@ -38,7 +38,8 @@ confirm it.
 | `Ctrl` + arrow keys | Resize it by one pixel, from its bottom right corner |
 | `Shift` with either | Ten pixels at a time |
 | `Enter`, `Ctrl+S`, or double click on the rectangle | Take the screenshot |
-| `Esc` or right click | Cancel |
+| `A`, `P`, `R` | Take up the arrow, the pencil or the censor ([below](#drawing-on-it)) |
+| `Esc` or right click | Cancel, or first put down the tool in hand |
 
 The pointer changes shape to show what a drag would do. `--hints` adds a
 reminder of these controls at the bottom of the screen.
@@ -60,6 +61,48 @@ done at the monitor's native resolution, so fractional scaling does not blur
 or shift anything.
 
 A selection lives on one monitor; it cannot span two.
+
+### Drawing on it
+
+Once there is a rectangle, a small strip of tools sits beside it: three
+tools, and the colours they draw in.
+
+| Tool | Key | What a drag does |
+| --- | --- | --- |
+| Arrow | `A` | An arrow from where the drag starts to where it ends |
+| Pencil | `P` | A freehand line; a click leaves a dot |
+| Censor | `R` | A rectangle that turns what is under it into a mosaic |
+
+Click a tool or press its key to take it up, and once more to put it down.
+While a tool is in hand, drags draw instead of moving or resizing the
+rectangle, and `Esc` or a right click puts the tool down rather than
+cancelling. The arrow keys still move the rectangle.
+
+| Input | Effect |
+| --- | --- |
+| Click a colour | The arrow and the pencil draw in it from then on |
+| Hold `Shift` while drawing | An arrow in steps of 45 degrees, a straight pencil line, a square mosaic |
+| `Ctrl+Z` | Take back the last thing drawn |
+
+What is drawn ends at the frame, and ends up in the picture exactly as it
+looks. It belongs to the rectangle: moving the rectangle takes it along,
+resizing leaves it where it is, and selecting a new rectangle throws it
+away. A mosaic is always made of what is under it now, so one that is moved
+censors the place it was moved to.
+
+The mosaic's blocks are never smaller than a line of ordinary text is tall,
+and each is the plain average of what it covers. That is enough to make text
+unreadable, but an average still says something about what it was made from:
+for a secret that matters, cover generously.
+
+`--annotate-color` and `--annotate-width` set the colour that is in hand at
+first and how wide the lines are:
+
+```sh
+jabo region --annotate-color '#00c2ff' --annotate-width 6
+```
+
+A colour that is not one of the eight takes the place of the first of them.
 
 ### A set shape or size
 
@@ -203,6 +246,12 @@ jabo <mode> [options]
       --hints          Region mode: show the controls at the bottom
       --no-magnifier   Region mode: no close-up next to the pointer
       --no-snap        Region mode: a click does not select a window
+      --annotate-color COLOR
+                       Region mode: what the arrow and the pencil draw
+                       in at first, #rrggbb or a name (default: red)
+      --annotate-width N
+                       Region mode: how wide they draw, in pixels
+                       (default: 4)
       --color-format FORMAT
                        Color mode: hex, rgb or hsl (default: hex)
       --config FILE    Read the defaults from FILE instead of
@@ -318,7 +367,8 @@ meson test -C build
 
 The tests cover what can be checked without a screen: pixel format
 conversion, cropping, the encoders, colours as text, the lines of the
-configuration file, and the arithmetic of rectangles: KWin's window
+configuration file, the mosaic and the shapes that are drawn onto a
+selection, and the arithmetic of rectangles: KWin's window
 positions in a monitor's pixels, and a drag that keeps its shape.
 
 The build also produces `build/jabo-preview`, which renders the overlay into
@@ -326,7 +376,7 @@ PNG files without touching the screen. It is the quick way to work on the
 look, all of which lives in `src/render.c`:
 
 ```sh
-./build/jabo-preview /tmp/out        # hover.png, select.png, drag.png, pick.png, ...
+./build/jabo-preview /tmp/out        # hover.png, select.png, annotate.png, pick.png, ...
 ./build/jabo-preview /tmp/out 2      # the same at 2x scale
 ```
 
@@ -338,6 +388,7 @@ look, all of which lives in `src/render.c`:
 | `src/kwin.c` | Capture through KWin's D-Bus interface |
 | `src/region.c` | The overlay: Wayland surfaces, pointer and keyboard |
 | `src/render.c` | What the overlay looks like |
+| `src/annot.c` | What is drawn onto a selection: arrows, pencil lines, mosaics |
 | `src/image.c` | Pixel format conversion, cropping, encoding |
 | `src/geom.c` | Rectangles: `--geometry`, where the windows are, drags that keep a shape |
 | `src/conf.c` | The lines of the configuration file |

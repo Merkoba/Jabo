@@ -7,7 +7,7 @@ _jabo() {
     local options='--dir --file --no-save --no-clipboard --monitor --pointer
         --wait --format --quality --name --notify --shadow --no-decoration
         --last --geometry --aspect --size --font --hints --no-magnifier
-        --no-snap --color-format --config --no-config --help --version'
+        --no-snap --annotate-color --annotate-width --color-format --config --no-config --help --version'
 
     COMPREPLY=()
 
@@ -43,11 +43,15 @@ _jabo() {
             COMPREPLY=($(compgen -W 'hex rgb hsl' -- "$cur"))
             return
             ;;
+        --annotate-color)
+            COMPREPLY=($(compgen -W 'red orange yellow green blue purple white black' -- "$cur"))
+            return
+            ;;
         --aspect)
             COMPREPLY=($(compgen -W '1:1 4:3 3:2 16:9 16:10 21:9 9:16' -- "$cur"))
             return
             ;;
-        -w|--wait|--quality|--name|--geometry|--size|--font)
+        -w|--wait|--quality|--name|--geometry|--size|--font|--annotate-width)
             return
             ;;
     esac

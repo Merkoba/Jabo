@@ -4,6 +4,7 @@
 
 #include <cairo.h>
 
+#include "annot.h"
 #include "jabo.h"
 
 /* Everything the region overlay looks like lives in render.c. It knows
@@ -45,7 +46,28 @@ struct render_state {
 	bool loupe;
 	int loupe_x, loupe_y;
 	int loupe_dx, loupe_dy;
+
+	/* What has been drawn onto the selection, and the monitor as it was,
+	 * which the mosaics are made from. */
+	const struct annots *notes;
+	const struct image *shot;
+
+	/* The strip of tools beside the selection: which of them is in hand
+	 * (0 for none, or an annot_kind plus one), the colours on offer and
+	 * the one that is chosen. */
+	bool toolbar;
+	int tool;
+	const uint32_t *palette;
+	int colour;
 };
+
+/* Where on the toolbar a point is. */
+#define RENDER_HIT_NONE (-1) /* not on it */
+#define RENDER_HIT_BAR 0     /* on it, between the buttons */
+#define RENDER_HIT_TOOL 1    /* plus an annot_kind */
+#define RENDER_HIT_COLOUR 16 /* plus an index into the palette */
+
+int render_toolbar_hit(cairo_t *cr, const struct render_state *s, double x, double y);
 
 /* Fills dst (width * height pixels) with the darkened, drained version of
  * the screenshot that sits behind the selection. */

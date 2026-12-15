@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "annot.h"
 #include "clipboard.h"
 #include "conf.h"
 #include "geom.h"
@@ -44,6 +45,8 @@ enum {
 	OPT_ASPECT,
 	OPT_SIZE,
 	OPT_COLOR_FORMAT,
+	OPT_ANNOTATE_COLOR,
+	OPT_ANNOTATE_WIDTH,
 	OPT_CONFIG,
 	OPT_NO_CONFIG,
 };
@@ -66,6 +69,9 @@ struct config {
 	int aspect_num, aspect_den;
 	int size_w, size_h;
 	enum color_format color_format;
+	bool have_annotate_color;
+	uint32_t annotate_color;
+	double annotate_width;
 };
 
 /* The latest complaint, kept for the notification that reports a failure. */
@@ -122,6 +128,12 @@ static void usage(FILE *out) {
 		"      --hints          Region mode: show the controls at the bottom\n"
 		"      --no-magnifier   Region mode: no close-up next to the pointer\n"
 		"      --no-snap        Region mode: a click does not select a window\n"
+		"      --annotate-color COLOR\n"
+		"                       Region mode: what the arrow and the pencil draw\n"
+		"                       in at first, #rrggbb or a name (default: red)\n"
+		"      --annotate-width N\n"
+		"                       Region mode: how wide they draw, in pixels\n"
+		"                       (default: 4)\n"
 		"      --color-format FORMAT\n"
 		"                       Color mode: hex, rgb or hsl (default: hex)\n"
 		"      --config FILE    Read the defaults from FILE instead of\n"
@@ -135,6 +147,11 @@ static void usage(FILE *out) {
 		"while dragging makes it a square. The arrow keys move it by a pixel\n"
 		"and with Ctrl resize it; Shift makes that ten. Enter, Ctrl+S or a\n"
 		"double click captures, Escape or a right click cancels.\n"
+		"\n"
+		"The strip of tools by the rectangle draws onto it: an arrow (A), a\n"
+		"pencil (P) and a rectangle that makes a mosaic of what is under it\n"
+		"(R), in the colour picked next to them. Shift keeps a line straight,\n"
+		"Ctrl+Z takes the last one back, and Escape puts the tool down.\n"
 		"\n"
 		"In color mode a click, or Enter, takes the colour under the pointer.\n"
 		"It is printed and copied to the clipboard as text; no file is written.\n"
@@ -499,6 +516,8 @@ static const struct option options[] = {
 	{ "aspect", required_argument, NULL, OPT_ASPECT },
 	{ "size", required_argument, NULL, OPT_SIZE },
 	{ "color-format", required_argument, NULL, OPT_COLOR_FORMAT },
+	{ "annotate-color", required_argument, NULL, OPT_ANNOTATE_COLOR },
+	{ "annotate-width", required_argument, NULL, OPT_ANNOTATE_WIDTH },
 	{ "config", required_argument, NULL, OPT_CONFIG },
 	{ "no-config", no_argument, NULL, OPT_NO_CONFIG },
 	{ "help", no_argument, NULL, 'h' },
@@ -617,6 +636,23 @@ static bool apply(struct config *cfg, int opt, const char *arg, bool on,
 	case OPT_COLOR_FORMAT:
 		if (!color_format_from_name(arg, &cfg->color_format)) {
 			snprintf(why, len, "color-format wants hex, rgb or hsl, not \"%s\"", arg);
+			return false;
+		}
+
+		break;
+	case OPT_ANNOTATE_COLOR:
+		if (!annot_color_parse(arg, &cfg->annotate_color)) {
+			snprintf(why, len, "annotate-color wants #rrggbb or a name like red, not \"%s\"", arg);
+			return false;
+		}
+
+		cfg->have_annotate_color = true;
+		break;
+	case OPT_ANNOTATE_WIDTH:
+		cfg->annotate_width = strtod(arg, &end);
+
+		if (end == arg || *end || !(cfg->annotate_width >= 1 && cfg->annotate_width <= 64)) {
+			snprintf(why, len, "annotate-width wants a number from 1 to 64, not \"%s\"", arg);
 			return false;
 		}
 
@@ -961,6 +997,9 @@ static int run(const struct config *cfg_in, bool *busy) {
 			.aspect_den = cfg.aspect_den,
 			.fixed_w = cfg.size_w,
 			.fixed_h = cfg.size_h,
+			.annotate_color_set = cfg.have_annotate_color,
+			.annotate_color = cfg.annotate_color,
+			.annotate_width = cfg.annotate_width,
 		};
 
 		struct region_pick pick = {0};

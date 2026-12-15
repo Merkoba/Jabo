@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "annot.h"
 #include "cursor-shape-v1-client-protocol.h"
 #include "geom.h"
 #include "image.h"
@@ -50,6 +51,7 @@ enum drag {
 	DRAG_NEW,  /* drawing a new rectangle */
 	DRAG_SIZE, /* pulling an edge or a corner of the existing one */
 	DRAG_MOVE, /* carrying the existing one around */
+	DRAG_DRAW, /* drawing onto it with the tool in hand */
 };
 
 struct region;
@@ -134,6 +136,20 @@ struct region {
 
 	bool space; /* held: a new rectangle is moved instead of sized */
 
+	/* What has been drawn onto the selection, in the pixels of its monitor.
+	 * The tool in hand is 0 for none or an annot_kind plus one; while there
+	 * is one, a drag draws with it instead of reshaping the rectangle. */
+	struct annots notes;
+	int tool;
+	uint32_t palette[ANNOT_PALETTE];
+	int colour;
+	double line; /* how wide a line is drawn, in logical pixels */
+
+	/* While drawing: where it started, and whether the annotation that the
+	 * drag is making exists yet. It is the last one on the list. */
+	double draw_x, draw_y;
+	bool drawing;
+
 	/* The last press that landed on the selection. */
 	bool clicked;
 	uint32_t click_time;
@@ -154,6 +170,7 @@ struct region {
 
 static void output_draw(struct output *o);
 static const struct rect *snap_under(const struct region *rg, const struct output *o);
+static bool toolbar_shown(const struct region *rg, const struct output *o);
 
 static bool shift_held(struct region *rg) {
 	struct seat *seat;
@@ -294,6 +311,12 @@ static void output_draw(struct output *o) {
 	if (rg->have && rg->target == o) {
 		state.selecting = true;
 		state.sel = rg->sel;
+		state.notes = &rg->notes;
+		state.shot = o->shot;
+		state.toolbar = toolbar_shown(rg, o);
+		state.tool = rg->tool;
+		state.palette = rg->palette;
+		state.colour = rg->colour;
 
 		/* While a corner or an edge is being pulled, a close-up of where
 		 * it is, on the side away from the rectangle. */
@@ -574,6 +597,60 @@ static struct output *output_from_surface(struct region *rg, struct wl_surface *
 	return NULL;
 }
 
+/* The tools are on offer for as long as there is a rectangle to draw on
+ * that is not just being drawn itself. */
+static bool toolbar_shown(const struct region *rg, const struct output *o) {
+	return rg->have && rg->target == o && !rg->opt->pick &&
+		!(rg->drag == DRAG_NEW && !rg->pending);
+}
+
+/* What on the toolbar the pointer is over: one of RENDER_HIT_*. */
+static int toolbar_hit(const struct region *rg, const struct output *o) {
+	/* Where the toolbar is depends on how wide text comes out, which takes
+	 * something to measure it with. Once there is a selection to have
+	 * tools for, a frame has been drawn, and so there is. */
+	if (!o || !o->configured || !toolbar_shown(rg, o) || !o->buffers[0].cr) {
+		return RENDER_HIT_NONE;
+	}
+
+	struct render_state state = {
+		.width = o->shot->width,
+		.height = o->shot->height,
+		.scale = (double)o->shot->width / o->logical_w,
+		.font = rg->opt->font,
+		.selecting = true,
+		.sel = rg->sel,
+		.toolbar = true,
+	};
+
+	return render_toolbar_hit(o->buffers[0].cr, &state, rg->px, rg->py);
+}
+
+static void update_cursors(struct region *rg);
+
+/* Takes a tool in hand, or with 0 puts down the one that is. A stroke that
+ * was being drawn goes with it. */
+static void set_tool(struct region *rg, int tool) {
+	if (rg->drag == DRAG_DRAW) {
+		if (rg->drawing) {
+			annots_undo(&rg->notes);
+		}
+
+		rg->drag = DRAG_NONE;
+		rg->pending = rg->drawing = false;
+	}
+
+	rg->tool = rg->have ? tool : 0;
+	output_schedule(rg->target);
+	update_cursors(rg);
+}
+
+/* Throws away what was drawn: the rectangle it was drawn on is no more. */
+static void forget_notes(struct region *rg) {
+	annots_clear(&rg->notes);
+	rg->tool = 0;
+}
+
 /* What a press at the pointer's position would take hold of. */
 static int grip_at(const struct region *rg, const struct output *o) {
 	if (!rg->have || rg->target != o) {
@@ -624,7 +701,7 @@ static const struct rect *snap_under(const struct region *rg, const struct outpu
 		return NULL;
 	}
 
-	if (grip_at(rg, o)) {
+	if (rg->tool || grip_at(rg, o) || toolbar_hit(rg, o) != RENDER_HIT_NONE) {
 		return NULL;
 	}
 
@@ -661,19 +738,38 @@ static void seat_update_cursor(struct seat *seat, bool force) {
 	}
 
 	int grip = 0;
+	uint32_t cursor;
 
 	if (rg->drag != DRAG_NONE) {
 		grip = rg->grip;
 	}
-	else if (rg->focus && rg->focus->configured) {
+	else if (rg->focus && rg->focus->configured && !rg->tool) {
 		grip = grip_at(rg, rg->focus);
 	}
 
-	uint32_t cursor = grip_cursor(grip);
+	/* A button to press, something to draw on, or a part of the rectangle
+	 * to take hold of. */
+	if (rg->drag == DRAG_NONE && toolbar_hit(rg, rg->focus) != RENDER_HIT_NONE) {
+		cursor = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER;
+	}
+	else if (rg->drag == DRAG_NONE && rg->tool && rg->focus && rg->focus != rg->target) {
+		cursor = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
+	}
+	else {
+		cursor = grip_cursor(grip);
+	}
 
 	if (force || cursor != seat->cursor) {
 		wp_cursor_shape_device_v1_set_shape(seat->shape, seat->enter_serial, cursor);
 		seat->cursor = cursor;
+	}
+}
+
+static void update_cursors(struct region *rg) {
+	struct seat *seat;
+
+	wl_list_for_each(seat, &rg->seats, link) {
+		seat_update_cursor(seat, false);
 	}
 }
 
@@ -719,16 +815,34 @@ static void pointer_moved(struct region *rg, wl_fixed_t sx, wl_fixed_t sy) {
 
 			rg->target = o;
 			rg->have = true;
+			forget_notes(rg);
 
 			if (old != o) {
 				output_schedule(old);
 			}
 		}
+		else if (rg->drag == DRAG_DRAW) {
+			double scale = (double)w / o->logical_w;
+
+			rg->drawing = annots_add(&rg->notes, (enum annot_kind)(rg->tool - 1),
+				rg->palette[rg->colour], rg->line * scale, scale,
+				rg->draw_x, rg->draw_y) != NULL;
+		}
 	}
 
-	if (rg->drag == DRAG_MOVE) {
-		rg->sel.x = clampi(nx + rg->off_x, 0, w - rg->sel.w);
-		rg->sel.y = clampi(ny + rg->off_y, 0, h - rg->sel.h);
+	if (rg->drag == DRAG_DRAW) {
+		if (rg->drawing) {
+			annot_extend(&rg->notes.a[rg->notes.n - 1], rg->px, rg->py, shift_held(rg));
+		}
+	}
+	else if (rg->drag == DRAG_MOVE) {
+		int mx = clampi(nx + rg->off_x, 0, w - rg->sel.w);
+		int my = clampi(ny + rg->off_y, 0, h - rg->sel.h);
+
+		/* What was drawn onto the rectangle goes where it goes. */
+		annots_move(&rg->notes, mx - rg->sel.x, my - rg->sel.y);
+		rg->sel.x = mx;
+		rg->sel.y = my;
 	}
 	else {
 		bool carry = rg->drag == DRAG_NEW && rg->space;
@@ -820,6 +934,7 @@ static void fixed_place(struct region *rg, struct output *o) {
 	rg->target = o;
 	rg->have = true;
 	rg->sel = fixed_rect(rg, o);
+	forget_notes(rg);
 
 	if (old != o) {
 		output_schedule(old);
@@ -834,8 +949,48 @@ static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
 		return;
 	}
 
-	int grip = grip_at(rg, o);
+	int hit = toolbar_hit(rg, o);
 	int x = (int)floor(rg->px), y = (int)floor(rg->py);
+
+	/* A press on the toolbar is a button pressed, and nothing more. */
+	if (hit != RENDER_HIT_NONE) {
+		rg->clicked = false;
+
+		if (hit >= RENDER_HIT_COLOUR) {
+			rg->colour = clampi(hit - RENDER_HIT_COLOUR, 0, ANNOT_PALETTE - 1);
+			output_schedule(o);
+		}
+		else if (hit >= RENDER_HIT_TOOL) {
+			int tool = hit - RENDER_HIT_TOOL + 1;
+			set_tool(rg, rg->tool == tool ? 0 : tool);
+		}
+
+		return;
+	}
+
+	/* With a tool in hand a drag draws, wherever on the selection's monitor
+	 * it starts: what is drawn ends at the frame anyway. */
+	if (rg->tool) {
+		rg->clicked = false;
+
+		if (o != rg->target) {
+			return;
+		}
+
+		rg->drag = DRAG_DRAW;
+		rg->grab = o;
+		rg->grip = 0;
+		rg->pending = true;
+		rg->drawing = false;
+		rg->press_x = x;
+		rg->press_y = y;
+		rg->press_time = time;
+		rg->draw_x = rg->px;
+		rg->draw_y = rg->py;
+		return;
+	}
+
+	int grip = grip_at(rg, o);
 
 	/* A press on the dark puts the rectangle of a set size there, and has
 	 * hold of it from then on: it is the first half of a double click, and
@@ -900,6 +1055,26 @@ static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
 }
 
 static void drag_end(struct region *rg) {
+	if (rg->drag == DRAG_DRAW) {
+		struct output *o = rg->grab;
+		double scale = (double)o->shot->width / o->logical_w;
+
+		/* A click with the pencil leaves a dot; an arrow or a rectangle of
+		 * no size was not meant. */
+		if (rg->pending && rg->tool == ANNOT_PENCIL + 1) {
+			annots_add(&rg->notes, ANNOT_PENCIL, rg->palette[rg->colour],
+				rg->line * scale, scale, rg->draw_x, rg->draw_y);
+		}
+		else if (rg->drawing && annot_trivial(&rg->notes.a[rg->notes.n - 1])) {
+			annots_undo(&rg->notes);
+		}
+
+		rg->drag = DRAG_NONE;
+		rg->pending = rg->drawing = false;
+		output_schedule(o);
+		return;
+	}
+
 	bool drew = rg->drag == DRAG_NEW && !rg->pending;
 	bool click = rg->drag == DRAG_NEW && rg->pending;
 	struct output *o = rg->grab;
@@ -921,6 +1096,7 @@ static void drag_end(struct region *rg) {
 		rg->target = o;
 		rg->have = true;
 		rg->sel = *window;
+		forget_notes(rg);
 		rg->clicked = true;
 		rg->click_time = rg->press_time;
 		rg->click_x = rg->px;
@@ -943,7 +1119,15 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
 	(void)pointer, (void)serial;
 
 	if (button == BTN_RIGHT && pressed) {
-		rg->cancelled = rg->done = true;
+		/* The first one only puts the tool down: what was drawn is not to
+		 * be lost to a slip of the finger. */
+		if (rg->tool) {
+			set_tool(rg, 0);
+		}
+		else {
+			rg->cancelled = rg->done = true;
+		}
+
 		return;
 	}
 
@@ -1043,18 +1227,18 @@ static void nudge(struct region *rg, struct seat *seat, uint32_t key) {
 		rg->sel.h = clampi(rg->sel.h + dy, 1, h - rg->sel.y);
 	}
 	else {
-		rg->sel.x = clampi(rg->sel.x + dx, 0, w - rg->sel.w);
-		rg->sel.y = clampi(rg->sel.y + dy, 0, h - rg->sel.h);
+		int mx = clampi(rg->sel.x + dx, 0, w - rg->sel.w);
+		int my = clampi(rg->sel.y + dy, 0, h - rg->sel.h);
+
+		annots_move(&rg->notes, mx - rg->sel.x, my - rg->sel.y);
+		rg->sel.x = mx;
+		rg->sel.y = my;
 	}
 
 	output_schedule(o);
 
 	/* The selection may have moved out from under a pointer, or into it. */
-	struct seat *other;
-
-	wl_list_for_each(other, &rg->seats, link) {
-		seat_update_cursor(other, false);
-	}
+	update_cursors(rg);
 }
 
 static void repeat_stop(struct region *rg) {
@@ -1142,8 +1326,29 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 	bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
 	(void)keyboard, (void)serial, (void)time;
 
+	bool ctrl = seat->ctrl_left || seat->ctrl_right;
+
 	if (key == KEY_ESC && pressed) {
-		rg->cancelled = rg->done = true;
+		if (rg->tool) {
+			set_tool(rg, 0);
+		}
+		else {
+			rg->cancelled = rg->done = true;
+		}
+	}
+	else if ((key == KEY_A || key == KEY_P || key == KEY_R) && !ctrl) {
+		int tool = (key == KEY_A ? ANNOT_ARROW : (key == KEY_P ? ANNOT_PENCIL : ANNOT_CENSOR)) + 1;
+
+		/* The key of the tool in hand puts it down again. */
+		if (pressed && rg->have && !rg->opt->pick &&
+				(rg->drag == DRAG_NONE || rg->drag == DRAG_DRAW)) {
+			set_tool(rg, rg->tool == tool ? 0 : tool);
+		}
+	}
+	else if (key == KEY_Z && ctrl) {
+		if (pressed && rg->drag != DRAG_DRAW && annots_undo(&rg->notes)) {
+			output_schedule(rg->target);
+		}
 	}
 	else if (key == KEY_LEFTCTRL) {
 		seat->ctrl_left = pressed;
@@ -1163,6 +1368,10 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 		 * go of it again, without waiting for the pointer to move. */
 		if ((rg->drag == DRAG_NEW || rg->drag == DRAG_SIZE) && !rg->pending) {
 			rg->sel = drag_rect(rg);
+			output_schedule(rg->grab);
+		}
+		else if (rg->drag == DRAG_DRAW && rg->drawing) {
+			annot_extend(&rg->notes.a[rg->notes.n - 1], rg->px, rg->py, shift_held(rg));
 			output_schedule(rg->grab);
 		}
 	}
@@ -1452,6 +1661,24 @@ enum region_result region_select(const struct region_options *opt, struct region
 	wl_list_init(&rg.outputs);
 	wl_list_init(&rg.seats);
 
+	/* The colour that was asked for is the one in hand at first. If it is
+	 * not on the palette it takes the place of the first one there. */
+	memcpy(rg.palette, annot_palette, sizeof(rg.palette));
+	rg.line = opt->annotate_width > 0.0 ? opt->annotate_width : 4.0;
+
+	if (opt->annotate_color_set) {
+		int at = 0;
+
+		for (int i = 0; i < ANNOT_PALETTE; i++) {
+			if (rg.palette[i] == opt->annotate_color) {
+				at = i;
+			}
+		}
+
+		rg.palette[at] = opt->annotate_color;
+		rg.colour = at;
+	}
+
 	rg.display = wl_display_connect(NULL);
 
 	if (!rg.display) {
@@ -1528,9 +1755,21 @@ enum region_result region_select(const struct region_options *opt, struct region
 		out->output = strdup(rg.target->name);
 		out->rect = rg.sel;
 		result = out->image ? REGION_OK : REGION_ERROR;
+
+		/* Better no picture than one with something left readable that was
+		 * meant to be hidden. */
+		if (out->image && rg.notes.n > 0 &&
+				!annots_bake(out->image, &rg.notes, rg.target->shot, rg.sel.x, rg.sel.y)) {
+			complain("could not draw the annotations onto the picture");
+			image_free(out->image);
+			out->image = NULL;
+			result = REGION_ERROR;
+		}
 	}
 
 out:
+	annots_clear(&rg.notes);
+
 	wl_list_for_each_safe(o, o_next, &rg.outputs, link) {
 		output_destroy(o);
 	}

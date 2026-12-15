@@ -230,6 +230,58 @@ int main(int argc, char **argv) {
 	failed |= shoot(argv[1], "detail-corner", shot, backdrop, &s, &corner);
 	failed |= shoot(argv[1], "detail-label", shot, backdrop, &s, &label);
 
+	/* With the tools out and a few things drawn: an arrow, a scribble, and
+	 * a mosaic over some of the pretend text. */
+	struct annots notes = {0};
+	struct annot *a;
+
+	a = annots_add(&notes, ANNOT_CENSOR, 0, 4 * scale, scale, 0.34 * w, 0.30 * h);
+
+	if (a) {
+		annot_extend(a, 0.52 * w, 0.42 * h, false);
+	}
+
+	a = annots_add(&notes, ANNOT_ARROW, annot_palette[0], 4 * scale, scale, 0.66 * w, 0.60 * h);
+
+	if (a) {
+		annot_extend(a, 0.55 * w, 0.44 * h, false);
+	}
+
+	a = annots_add(&notes, ANNOT_ARROW, annot_palette[4], 4 * scale, scale, 0.40 * w, 0.62 * h);
+
+	if (a) {
+		annot_extend(a, 0.44 * w, 0.62 * h, false);
+	}
+
+	a = annots_add(&notes, ANNOT_PENCIL, annot_palette[2], 4 * scale, scale, 0.34 * w, 0.52 * h);
+
+	for (int i = 1; a && i < 60; i++) {
+		annot_extend(a, 0.34 * w + i * 0.004 * w, 0.52 * h + sin(i * 0.4) * 0.02 * h, false);
+	}
+
+	struct rect bar = { (int)(0.51 * w - 210 * scale), (int)(0.22 * h - 90 * scale),
+		(int)(420 * scale), (int)(160 * scale) };
+
+	s = base;
+	s.selecting = true;
+	s.sel = (struct rect){ (int)(0.30 * w), (int)(0.22 * h), (int)(0.42 * w), (int)(0.46 * h) };
+	s.notes = &notes;
+	s.shot = shot;
+	s.toolbar = true;
+	s.palette = annot_palette;
+	s.hints = true;
+	failed |= shoot(argv[1], "annotate", shot, backdrop, &s, NULL);
+	s.tool = ANNOT_PENCIL + 1;
+	s.colour = 2;
+	failed |= shoot(argv[1], "annotate-tool", shot, backdrop, &s, NULL);
+	s.hints = false;
+	failed |= shoot(argv[1], "detail-toolbar", shot, backdrop, &s, &bar);
+
+	/* The whole screen selected: the toolbar has to come inside. */
+	s.sel = (struct rect){ 0, 0, w, h };
+	failed |= shoot(argv[1], "annotate-full", shot, backdrop, &s, NULL);
+	annots_clear(&notes);
+
 	/* A rectangle of a set size: following the pointer, then put down. */
 	s = base;
 	s.fixed = true;

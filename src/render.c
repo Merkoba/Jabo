@@ -33,8 +33,17 @@ static const struct hint selection_hints[] = {
 	{ "Drag", "to adjust" },
 	{ "Arrows", "to move" },
 	{ "Ctrl+Arrows", "to resize" },
+	{ "A P R", "to annotate" },
 	{ "Enter", "to capture" },
 	{ "Esc", "to cancel" },
+};
+
+static const struct hint draw_hints[] = {
+	{ "Drag", "to draw" },
+	{ "Shift", "to keep it straight" },
+	{ "Ctrl+Z", "to undo" },
+	{ "Enter", "to capture" },
+	{ "Esc", "to put the tool down" },
 };
 
 static const struct hint fixed_hover_hints[] = {
@@ -266,6 +275,10 @@ static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s,
 	else if (s->fixed && s->hover) {
 		*hints = fixed_hover_hints;
 		count = COUNT(fixed_hover_hints);
+	}
+	else if (s->selecting && s->tool) {
+		*hints = draw_hints;
+		count = COUNT(draw_hints);
 	}
 	else if (s->fixed) {
 		*hints = fixed_hints;
@@ -602,6 +615,15 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_rectangle(cr, x, y, w, h);
 	cairo_fill(cr);
 
+	/* What has been drawn onto it, which like it ends at the frame. */
+	if (s->notes && s->notes->n > 0 && s->shot) {
+		cairo_save(cr);
+		cairo_rectangle(cr, x, y, w, h);
+		cairo_clip(cr);
+		annots_draw(cr, s->notes, s->shot);
+		cairo_restore(cr);
+	}
+
 	/* Faint guides that carry each edge out to the ends of the screen. */
 	double g0x = x - lw * 0.5, g1x = x + w + lw * 0.5;
 	double g0y = y - lw * 0.5, g1y = y + h + lw * 0.5;
@@ -657,6 +679,9 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 	plaque_draw(cr, s, &p, &label);
 }
 
+static void toolbar_draw(cairo_t *cr, const struct render_state *s);
+static void toolbar_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out);
+
 static void selection_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {
 	double lw = line_width(s), m = frame_margin(s);
 	double x = s->sel.x, y = s->sel.y, w = s->sel.w, h = s->sel.h;
@@ -679,6 +704,212 @@ static void selection_bounds(cairo_t *cr, const struct render_state *s, struct r
 }
 
 /* ------------------------------------------------------------------------
+ * The toolbar: three tools and the colours they draw in
+ * --------------------------------------------------------------------- */
+
+struct toolbar {
+	double x, y, w, h;
+	double pad, cell, sep, dot;
+};
+
+static bool overlaps(double ax, double ay, double aw, double ah, const struct plaque *p) {
+	double m = 4.0;
+
+	return ax < p->x + p->w + m && p->x < ax + aw + m &&
+		ay < p->y + p->h + m && p->y < ay + ah + m;
+}
+
+static struct toolbar toolbar_place(cairo_t *cr, const struct render_state *s) {
+	double u = s->scale, room = 13.0 * u, edge = 6.0 * u;
+	struct toolbar t = {
+		.pad = floor(4.0 * u),
+		.cell = floor(30.0 * u),
+		.sep = floor(11.0 * u),
+		.dot = floor(22.0 * u),
+	};
+
+	t.w = 2.0 * t.pad + ANNOT_KINDS * t.cell + t.sep + ANNOT_PALETTE * t.dot;
+	t.h = t.cell + 2.0 * t.pad;
+	t.x = s->sel.x + (s->sel.w - t.w) * 0.5;
+
+	if (t.x > s->width - t.w - 8.0 * u) {
+		t.x = s->width - t.w - 8.0 * u;
+	}
+
+	if (t.x < 8.0 * u) {
+		t.x = 8.0 * u;
+	}
+
+	t.x = floor(t.x);
+
+	/* Above the selection if there is room, else below it, else inside it
+	 * along the top, and never where the size is written. */
+	char text[64];
+	struct plaque size = size_plaque(cr, s, text, sizeof(text));
+	double above = floor(s->sel.y - room - t.h);
+	double below = floor(s->sel.y + s->sel.h + room);
+	double inside = floor(s->sel.y + room);
+
+	if (above >= edge && !overlaps(t.x, above, t.w, t.h, &size)) {
+		t.y = above;
+	}
+	else if (below + t.h <= s->height - edge && !overlaps(t.x, below, t.w, t.h, &size)) {
+		t.y = below;
+	}
+	else if (!overlaps(t.x, inside, t.w, t.h, &size)) {
+		t.y = inside;
+	}
+	else {
+		t.y = floor(size.y - room - t.h);
+	}
+
+	if (t.y < edge) {
+		t.y = floor(edge);
+	}
+
+	return t;
+}
+
+/* Where the first swatch starts. */
+static double toolbar_dots(const struct toolbar *t) {
+	return t->x + t->pad + ANNOT_KINDS * t->cell + t->sep;
+}
+
+int render_toolbar_hit(cairo_t *cr, const struct render_state *s, double x, double y) {
+	struct toolbar t = toolbar_place(cr, s);
+
+	if (x < t.x || x >= t.x + t.w || y < t.y || y >= t.y + t.h) {
+		return RENDER_HIT_NONE;
+	}
+
+	double tx = x - (t.x + t.pad), dx = x - toolbar_dots(&t);
+
+	if (tx >= 0 && tx < ANNOT_KINDS * t.cell) {
+		return RENDER_HIT_TOOL + (int)(tx / t.cell);
+	}
+
+	if (dx >= 0 && dx < ANNOT_PALETTE * t.dot) {
+		return RENDER_HIT_COLOUR + (int)(dx / t.dot);
+	}
+
+	return RENDER_HIT_BAR;
+}
+
+/* The three tools as small drawings, each in a box of r around its centre. */
+static void tool_icon(cairo_t *cr, const struct render_state *s, int kind,
+		double cx, double cy, double r, bool active) {
+	double alpha = active ? 1.0 : 0.88;
+
+	if (active) {
+		cairo_set_source_rgb(cr, INK);
+	}
+	else {
+		cairo_set_source_rgba(cr, PAPER, alpha);
+	}
+
+	cairo_set_line_width(cr, 1.7 * s->scale);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+	if (kind == ANNOT_ARROW) {
+		cairo_move_to(cr, cx - r, cy + r);
+		cairo_line_to(cr, cx + r, cy - r);
+		cairo_move_to(cr, cx - r * 0.15, cy - r);
+		cairo_line_to(cr, cx + r, cy - r);
+		cairo_line_to(cr, cx + r, cy + r * 0.15);
+		cairo_stroke(cr);
+	}
+	else if (kind == ANNOT_PENCIL) {
+		cairo_move_to(cr, cx - r, cy + r * 0.6);
+		cairo_curve_to(cr, cx - r * 0.5, cy - r * 2.0, cx + r * 0.1, cy + r * 2.4,
+			cx + r, cy - r * 0.7);
+		cairo_stroke(cr);
+	}
+	else {
+		/* A mosaic of its own: three by three, every other block faint. */
+		double k = floor(2.0 * r / 3.0 + 0.5);
+		double x0 = floor(cx - 1.5 * k), y0 = floor(cy - 1.5 * k);
+
+		for (int i = 0; i < 9; i++) {
+			if (active) {
+				cairo_set_source_rgba(cr, INK, i % 2 ? 0.35 : 1.0);
+			}
+			else {
+				cairo_set_source_rgba(cr, PAPER, i % 2 ? 0.30 : alpha);
+			}
+
+			cairo_rectangle(cr, x0 + (i % 3) * k, y0 + (i / 3) * k, k, k);
+			cairo_fill(cr);
+		}
+	}
+
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
+}
+
+static void toolbar_draw(cairo_t *cr, const struct render_state *s) {
+	struct toolbar t = toolbar_place(cr, s);
+	double u = s->scale, lw = line_width(s);
+	double cy = t.y + t.h * 0.5;
+
+	rounded(cr, t.x, t.y, t.w, t.h, 7.0 * u);
+	cairo_set_source_rgba(cr, INK, 0.86);
+	cairo_fill(cr);
+
+	for (int i = 0; i < ANNOT_KINDS; i++) {
+		double x = t.x + t.pad + i * t.cell;
+		bool active = s->tool == i + 1;
+
+		if (active) {
+			rounded(cr, x + u, t.y + t.pad + u, t.cell - 2.0 * u, t.cell - 2.0 * u, 4.5 * u);
+			cairo_set_source_rgb(cr, BONE);
+			cairo_fill(cr);
+		}
+
+		tool_icon(cr, s, i, x + t.cell * 0.5, cy, t.cell * 0.24, active);
+	}
+
+	double sx = floor(toolbar_dots(&t) - t.sep * 0.5) + (fmod(lw, 2.0) > 0.5 ? 0.5 : 0.0);
+
+	cairo_set_line_width(cr, lw);
+	cairo_set_source_rgba(cr, PAPER, 0.20);
+	cairo_move_to(cr, sx, t.y + t.pad + 4.0 * u);
+	cairo_line_to(cr, sx, t.y + t.h - t.pad - 4.0 * u);
+	cairo_stroke(cr);
+
+	for (int i = 0; i < ANNOT_PALETTE; i++) {
+		double cx = toolbar_dots(&t) + (i + 0.5) * t.dot;
+		uint32_t c = s->palette ? s->palette[i] : annot_palette[i];
+		const double turn = 6.283185307179586;
+
+		cairo_arc(cr, cx, cy, 6.0 * u, 0, turn);
+		cairo_set_source_rgb(cr, ((c >> 16) & 0xff) / 255.0, ((c >> 8) & 0xff) / 255.0,
+			(c & 0xff) / 255.0);
+		cairo_fill(cr);
+
+		/* A rim, or the dark ones would vanish into the bar. */
+		cairo_arc(cr, cx, cy, 6.0 * u + lw * 0.5, 0, turn);
+		cairo_set_source_rgba(cr, PAPER, 0.35);
+		cairo_set_line_width(cr, lw);
+		cairo_stroke(cr);
+
+		if (i == s->colour) {
+			cairo_arc(cr, cx, cy, 9.0 * u, 0, turn);
+			cairo_set_source_rgb(cr, BONE);
+			cairo_set_line_width(cr, 1.5 * u);
+			cairo_stroke(cr);
+		}
+	}
+}
+
+static void toolbar_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {
+	struct toolbar t = toolbar_place(cr, s);
+	double m = 2.0;
+
+	add_rect(out, s, t.x - m, t.y - m, t.w + 2.0 * m, t.h + 2.0 * m);
+}
+
+/* ------------------------------------------------------------------------
  * Entry points
  * --------------------------------------------------------------------- */
 
@@ -687,6 +918,10 @@ void render_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *o
 
 	if (s->selecting) {
 		selection_bounds(cr, s, out);
+
+		if (s->toolbar) {
+			toolbar_bounds(cr, s, out);
+		}
 	}
 	else if (s->hover) {
 		hover_bounds(cr, s, out);
@@ -714,6 +949,10 @@ void render_draw(cairo_t *cr, const struct render_state *s) {
 
 	if (s->selecting) {
 		selection_draw(cr, s);
+
+		if (s->toolbar) {
+			toolbar_draw(cr, s);
+		}
 	}
 	else if (s->hover) {
 		hover_draw(cr, s);
