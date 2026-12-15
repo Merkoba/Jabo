@@ -15,8 +15,33 @@
 #include "viewporter-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
-/* A click that moves less than this many pixels is not a selection. */
+/* A press that moves less than this many pixels is a click, not a drag. */
 #define MIN_DRAG 3
+
+/* How far from an edge of the selection, in logical pixels, a press still
+ * takes hold of that edge. */
+#define GRIP_REACH 8.0
+
+/* Two presses on the selection this close in time and space capture it. */
+#define DOUBLE_CLICK_MS 400
+#define DOUBLE_CLICK_SLOP 4.0
+
+/* Which part of the selection the pointer is on. The edges combine into
+ * corners. */
+enum {
+	GRIP_LEFT = 1,
+	GRIP_RIGHT = 2,
+	GRIP_TOP = 4,
+	GRIP_BOTTOM = 8,
+	GRIP_INSIDE = 16,
+};
+
+enum drag {
+	DRAG_NONE,
+	DRAG_NEW,  /* drawing a new rectangle */
+	DRAG_SIZE, /* pulling an edge or a corner of the existing one */
+	DRAG_MOVE, /* carrying the existing one around */
+};
 
 struct region;
 
@@ -49,6 +74,8 @@ struct seat {
 	struct wl_pointer *pointer;
 	struct wl_keyboard *keyboard;
 	struct wp_cursor_shape_device_v1 *shape;
+	uint32_t enter_serial;
+	uint32_t cursor; /* the shape last asked for, 0 for none */
 };
 
 struct region {
@@ -62,19 +89,43 @@ struct region {
 	struct wl_list outputs;
 	struct wl_list seats;
 	const char *font;
+	bool hints;
 
 	/* Where the pointer is, in the pixels of the output it is over. */
 	struct output *focus;
 	double px, py;
 
-	/* The rectangle being dragged: an anchor and the corner that follows
-	 * the pointer, both inclusive, on a single output. */
+	/* The selection: a rectangle on a single output. It stays up, and can
+	 * be reshaped, until it is confirmed. */
 	struct output *target;
-	bool dragging, moving;
+	bool have;
+	struct rect sel;
+
+	/* The drag in progress. It only takes effect once the pointer has
+	 * travelled MIN_DRAG, until then it is `pending` and might be a click. */
+	enum drag drag;
+	struct output *grab;
+	int grip;
+	bool pending;
+	int press_x, press_y;
+
+	/* While sizing: an anchor and the corner that follows the pointer, both
+	 * inclusive. An axis that is not followed keeps its extent. */
+	bool follow_x, follow_y;
 	int ax, ay, cx, cy;
 
+	/* What to add to the pointer to get the corner (or, while moving, the
+	 * origin), so that nothing jumps when a drag starts off-centre. */
+	int off_x, off_y;
+
+	bool space; /* held: a new rectangle is moved instead of sized */
+
+	/* The last press that landed on the selection. */
+	bool clicked;
+	uint32_t click_time;
+	double click_x, click_y;
+
 	bool done, cancelled, failed;
-	struct rect result;
 };
 
 /* ------------------------------------------------------------------------
@@ -178,11 +229,13 @@ static void output_draw(struct output *o) {
 		.font = rg->font,
 	};
 
-	if (rg->dragging && rg->target == o) {
+	state.hints = rg->hints;
+
+	if (rg->have && rg->target == o) {
 		state.selecting = true;
-		state.sel = drag_rect(rg);
+		state.sel = rg->sel;
 	}
-	else if (!rg->dragging && rg->focus == o) {
+	else if (rg->focus == o) {
 		state.hover = true;
 		state.hover_x = rg->px;
 		state.hover_y = rg->py;
@@ -417,6 +470,90 @@ static struct output *output_from_surface(struct region *rg, struct wl_surface *
 	return NULL;
 }
 
+/* What a press at the pointer's position would take hold of. */
+static int grip_at(const struct region *rg, const struct output *o) {
+	if (!rg->have || rg->target != o) {
+		return 0;
+	}
+
+	double reach = GRIP_REACH * o->shot->width / o->logical_w;
+	double x0 = rg->sel.x, x1 = rg->sel.x + rg->sel.w;
+	double y0 = rg->sel.y, y1 = rg->sel.y + rg->sel.h;
+
+	if (rg->px < x0 - reach || rg->px > x1 + reach ||
+			rg->py < y0 - reach || rg->py > y1 + reach) {
+		return 0;
+	}
+
+	/* Inwards the edges reach less far on a small rectangle, so that its
+	 * middle can always be grabbed to move it. */
+	double in_x = fmin(reach, rg->sel.w / 4.0);
+	double in_y = fmin(reach, rg->sel.h / 4.0);
+	int grip = 0;
+
+	if (rg->px < x0 + in_x) {
+		grip |= GRIP_LEFT;
+	}
+	else if (rg->px > x1 - in_x) {
+		grip |= GRIP_RIGHT;
+	}
+
+	if (rg->py < y0 + in_y) {
+		grip |= GRIP_TOP;
+	}
+	else if (rg->py > y1 - in_y) {
+		grip |= GRIP_BOTTOM;
+	}
+
+	return grip ? grip : GRIP_INSIDE;
+}
+
+static uint32_t grip_cursor(int grip) {
+	switch (grip) {
+	case GRIP_INSIDE:
+		return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE;
+	case GRIP_LEFT:
+	case GRIP_RIGHT:
+		return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE;
+	case GRIP_TOP:
+	case GRIP_BOTTOM:
+		return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE;
+	case GRIP_LEFT | GRIP_TOP:
+	case GRIP_RIGHT | GRIP_BOTTOM:
+		return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE;
+	case GRIP_RIGHT | GRIP_TOP:
+	case GRIP_LEFT | GRIP_BOTTOM:
+		return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE;
+	default:
+		return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR;
+	}
+}
+
+/* Makes the pointer say what a press would do, or what the drag is doing. */
+static void seat_update_cursor(struct seat *seat, bool force) {
+	struct region *rg = seat->rg;
+
+	if (!seat->shape) {
+		return;
+	}
+
+	int grip = 0;
+
+	if (rg->drag != DRAG_NONE) {
+		grip = rg->grip;
+	}
+	else if (rg->focus && rg->focus->configured) {
+		grip = grip_at(rg, rg->focus);
+	}
+
+	uint32_t cursor = grip_cursor(grip);
+
+	if (force || cursor != seat->cursor) {
+		wp_cursor_shape_device_v1_set_shape(seat->shape, seat->enter_serial, cursor);
+		seat->cursor = cursor;
+	}
+}
+
 static void pointer_moved(struct region *rg, wl_fixed_t sx, wl_fixed_t sy) {
 	struct output *o = rg->focus;
 
@@ -427,27 +564,74 @@ static void pointer_moved(struct region *rg, wl_fixed_t sx, wl_fixed_t sy) {
 	rg->px = wl_fixed_to_double(sx) * o->shot->width / o->logical_w;
 	rg->py = wl_fixed_to_double(sy) * o->shot->height / o->logical_h;
 
-	if (!rg->dragging) {
-		output_schedule(o);
+	if (rg->drag == DRAG_NONE) {
+		/* Over the selection's own monitor nothing follows the pointer. */
+		if (!(rg->have && rg->target == o)) {
+			output_schedule(o);
+		}
+
 		return;
 	}
 
 	/* A drag belongs to the monitor it started on. The implicit grab keeps
 	 * events coming from there, with coordinates that may leave its edges. */
-	if (o != rg->target) {
+	if (o != rg->grab) {
 		return;
 	}
 
-	int nx = clampi((int)floor(rg->px), 0, o->shot->width - 1);
-	int ny = clampi((int)floor(rg->py), 0, o->shot->height - 1);
+	int w = o->shot->width, h = o->shot->height;
+	int nx = (int)floor(rg->px), ny = (int)floor(rg->py);
 
-	if (rg->moving) {
-		rg->ax = clampi(rg->ax + (nx - rg->cx), 0, o->shot->width - 1);
-		rg->ay = clampi(rg->ay + (ny - rg->cy), 0, o->shot->height - 1);
+	if (rg->pending) {
+		if (abs(nx - rg->press_x) < MIN_DRAG && abs(ny - rg->press_y) < MIN_DRAG) {
+			return;
+		}
+
+		rg->pending = false;
+
+		if (rg->drag == DRAG_NEW) {
+			/* Only now does the new rectangle replace the old one. */
+			struct output *old = rg->have ? rg->target : NULL;
+
+			rg->target = o;
+			rg->have = true;
+
+			if (old != o) {
+				output_schedule(old);
+			}
+		}
 	}
 
-	rg->cx = nx;
-	rg->cy = ny;
+	if (rg->drag == DRAG_MOVE) {
+		rg->sel.x = clampi(nx + rg->off_x, 0, w - rg->sel.w);
+		rg->sel.y = clampi(ny + rg->off_y, 0, h - rg->sel.h);
+	}
+	else {
+		bool carry = rg->drag == DRAG_NEW && rg->space;
+
+		if (rg->follow_x) {
+			int tx = clampi(nx + rg->off_x, 0, w - 1);
+
+			if (carry) {
+				rg->ax = clampi(rg->ax + (tx - rg->cx), 0, w - 1);
+			}
+
+			rg->cx = tx;
+		}
+
+		if (rg->follow_y) {
+			int ty = clampi(ny + rg->off_y, 0, h - 1);
+
+			if (carry) {
+				rg->ay = clampi(rg->ay + (ty - rg->cy), 0, h - 1);
+			}
+
+			rg->cy = ty;
+		}
+
+		rg->sel = drag_rect(rg);
+	}
+
 	output_schedule(o);
 }
 
@@ -457,11 +641,6 @@ static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t seria
 	struct region *rg = seat->rg;
 	(void)pointer;
 
-	if (seat->shape) {
-		wp_cursor_shape_device_v1_set_shape(seat->shape, serial,
-			WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR);
-	}
-
 	struct output *previous = rg->focus;
 	rg->focus = output_from_surface(rg, surface);
 
@@ -470,6 +649,9 @@ static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t seria
 	}
 
 	pointer_moved(rg, sx, sy);
+
+	seat->enter_serial = serial;
+	seat_update_cursor(seat, true);
 }
 
 static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
@@ -492,6 +674,76 @@ static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time
 	(void)pointer, (void)time;
 
 	pointer_moved(seat->rg, sx, sy);
+	seat_update_cursor(seat, false);
+}
+
+static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
+	int grip = grip_at(rg, o);
+	int x = (int)floor(rg->px), y = (int)floor(rg->py);
+
+	if (grip) {
+		double slop = DOUBLE_CLICK_SLOP * o->shot->width / o->logical_w;
+
+		if (rg->clicked && time - rg->click_time <= DOUBLE_CLICK_MS &&
+				fabs(rg->px - rg->click_x) <= slop && fabs(rg->py - rg->click_y) <= slop) {
+			rg->done = true;
+			return;
+		}
+
+		rg->click_time = time;
+		rg->click_x = rg->px;
+		rg->click_y = rg->py;
+	}
+
+	rg->clicked = grip != 0;
+	rg->grab = o;
+	rg->grip = grip;
+	rg->pending = true;
+	rg->press_x = x;
+	rg->press_y = y;
+
+	if (grip == 0) {
+		rg->drag = DRAG_NEW;
+		rg->follow_x = rg->follow_y = true;
+		rg->ax = rg->cx = clampi(x, 0, o->shot->width - 1);
+		rg->ay = rg->cy = clampi(y, 0, o->shot->height - 1);
+		rg->off_x = rg->off_y = 0;
+		return;
+	}
+
+	if (grip == GRIP_INSIDE) {
+		rg->drag = DRAG_MOVE;
+		rg->off_x = rg->sel.x - x;
+		rg->off_y = rg->sel.y - y;
+		return;
+	}
+
+	/* The opposite side stays put; an axis without a grip keeps both. */
+	int left = rg->sel.x, right = rg->sel.x + rg->sel.w - 1;
+	int top = rg->sel.y, bottom = rg->sel.y + rg->sel.h - 1;
+
+	rg->drag = DRAG_SIZE;
+	rg->follow_x = grip & (GRIP_LEFT | GRIP_RIGHT);
+	rg->follow_y = grip & (GRIP_TOP | GRIP_BOTTOM);
+	rg->ax = (grip & GRIP_LEFT) ? right : left;
+	rg->cx = (grip & GRIP_LEFT) ? left : right;
+	rg->ay = (grip & GRIP_TOP) ? bottom : top;
+	rg->cy = (grip & GRIP_TOP) ? top : bottom;
+	rg->off_x = rg->cx - x;
+	rg->off_y = rg->cy - y;
+}
+
+static void drag_end(struct region *rg) {
+	bool drew = rg->drag == DRAG_NEW && !rg->pending;
+
+	rg->drag = DRAG_NONE;
+	rg->pending = false;
+
+	/* Dragged out and back to nothing: treat it as no selection at all. */
+	if (drew && rg->sel.w < MIN_DRAG && rg->sel.h < MIN_DRAG) {
+		rg->have = false;
+		output_schedule(rg->target);
+	}
 }
 
 static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial,
@@ -499,7 +751,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
 	struct seat *seat = data;
 	struct region *rg = seat->rg;
 	bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
-	(void)pointer, (void)serial, (void)time;
+	(void)pointer, (void)serial;
 
 	if (button == BTN_RIGHT && pressed) {
 		rg->cancelled = rg->done = true;
@@ -513,33 +765,15 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
 	if (pressed) {
 		struct output *o = rg->focus;
 
-		if (!o || !o->configured || rg->dragging) {
-			return;
+		if (o && o->configured && rg->drag == DRAG_NONE) {
+			drag_begin(rg, o, time);
 		}
-
-		rg->target = o;
-		rg->dragging = true;
-		rg->ax = rg->cx = clampi((int)floor(rg->px), 0, o->shot->width - 1);
-		rg->ay = rg->cy = clampi((int)floor(rg->py), 0, o->shot->height - 1);
-		output_schedule(o);
-		return;
+	}
+	else if (rg->drag != DRAG_NONE) {
+		drag_end(rg);
 	}
 
-	if (!rg->dragging) {
-		return;
-	}
-
-	struct rect r = drag_rect(rg);
-
-	if (r.w < MIN_DRAG && r.h < MIN_DRAG) {
-		/* A stray click. Stay open and wait for a real drag. */
-		rg->dragging = false;
-		output_schedule(rg->target);
-		return;
-	}
-
-	rg->result = r;
-	rg->done = true;
+	seat_update_cursor(seat, false);
 }
 
 static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time,
@@ -578,7 +812,7 @@ static const struct wl_pointer_listener pointer_listener = {
 };
 
 /* ------------------------------------------------------------------------
- * Keyboard: raw key codes are enough for Escape and Space
+ * Keyboard: raw key codes are enough for Escape, Enter and Space
  * --------------------------------------------------------------------- */
 
 static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
@@ -597,7 +831,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
 	struct seat *seat = data;
 	(void)keyboard, (void)serial, (void)surface;
 
-	seat->rg->moving = false;
+	seat->rg->space = false;
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -610,8 +844,14 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 	if (key == KEY_ESC && pressed) {
 		rg->cancelled = rg->done = true;
 	}
+	else if ((key == KEY_ENTER || key == KEY_KPENTER) && pressed) {
+		/* Confirms whatever is selected, also in the middle of a drag. */
+		if (rg->have) {
+			rg->done = true;
+		}
+	}
 	else if (key == KEY_SPACE) {
-		rg->moving = pressed;
+		rg->space = pressed;
 	}
 }
 
@@ -775,8 +1015,8 @@ static bool output_freeze(struct output *o, bool cursor) {
 	return cairo_surface_status(o->bright) == CAIRO_STATUS_SUCCESS;
 }
 
-enum region_result region_select(bool cursor, const char *font, struct image **out) {
-	struct region rg = { .font = font };
+enum region_result region_select(bool cursor, const char *font, bool hints, struct image **out) {
+	struct region rg = { .font = font, .hints = hints };
 	enum region_result result = REGION_ERROR;
 	struct output *o, *o_next;
 	struct seat *seat, *seat_next;
@@ -840,7 +1080,7 @@ enum region_result region_select(bool cursor, const char *font, struct image **o
 		result = REGION_CANCELLED;
 	}
 	else {
-		*out = image_crop(rg.target->shot, rg.result);
+		*out = image_crop(rg.target->shot, rg.sel);
 		result = *out ? REGION_OK : REGION_ERROR;
 	}
 

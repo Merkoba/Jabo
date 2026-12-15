@@ -9,7 +9,7 @@ There are three modes, meant to be bound to keys:
 
 | Mode | What it captures |
 | --- | --- |
-| `jabo region` | A rectangle you drag out on a frozen screen |
+| `jabo region` | A rectangle you draw on a frozen screen |
 | `jabo window` | The active window |
 | `jabo monitor` | The active monitor |
 
@@ -21,11 +21,21 @@ The only mode with an interface. The screen freezes and sinks into a cold,
 drained dark; whatever you drag over is lit back up in full colour inside a
 thin bone-white frame. A plaque under the frame shows the size in pixels.
 
+Releasing the button does not capture anything. The rectangle stays up so it
+can be moved and resized until it is exactly right, and is captured when you
+confirm it.
+
 | Input | Effect |
 | --- | --- |
-| Drag | Select. Releasing the button takes the screenshot |
-| Hold `Space` while dragging | Move the whole selection |
+| Drag on the dark | Draw a rectangle, replacing any earlier one |
+| Hold `Space` while drawing | Move the rectangle instead of sizing it |
+| Drag inside the rectangle | Move it |
+| Drag an edge or a corner | Resize it |
+| `Enter`, or double click on the rectangle | Take the screenshot |
 | `Esc` or right click | Cancel |
+
+The pointer changes shape to show what a drag would do. `--hints` adds a
+reminder of these controls at the bottom of the screen.
 
 The screen is captured *before* the overlay appears, so menus, tooltips and
 hover states survive, and the saved pixels are exactly the ones you selected:
@@ -107,6 +117,7 @@ jabo <mode> [options]
       --shadow         Window mode: include the window's shadow
       --no-decoration  Window mode: leave out the title bar and borders
       --font FAMILY    Region mode: font of the overlay (default: serif)
+      --hints          Region mode: show the controls at the bottom
 ```
 
 Files are named `ss_20261214_1657.png` and are never overwritten; a second
@@ -168,7 +179,7 @@ PNG files without touching the screen. It is the quick way to work on the
 look, all of which lives in `src/render.c`:
 
 ```sh
-./build/jabo-preview /tmp/out        # hover.png, select.png, ...
+./build/jabo-preview /tmp/out        # hover.png, select.png, select-hints.png, ...
 ./build/jabo-preview /tmp/out 2      # the same at 2x scale
 ```
 

@@ -173,11 +173,15 @@ int main(int argc, char **argv) {
 	s.hover_x = 0.42 * w;
 	s.hover_y = 0.40 * h;
 	failed |= shoot(argv[1], "hover", shot, backdrop, &s, NULL);
+	s.hints = true;
+	failed |= shoot(argv[1], "hover-hints", shot, backdrop, &s, NULL);
 
 	s = base;
 	s.selecting = true;
 	s.sel = (struct rect){ (int)(0.30 * w), (int)(0.22 * h), (int)(0.42 * w), (int)(0.46 * h) };
 	failed |= shoot(argv[1], "select", shot, backdrop, &s, NULL);
+	s.hints = true;
+	failed |= shoot(argv[1], "select-hints", shot, backdrop, &s, NULL);
 
 	s = base;
 	s.selecting = true;

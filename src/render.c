@@ -13,13 +13,20 @@
 #define EMBER 0.93, 0.30, 0.28
 #define INK 0.035, 0.028, 0.045
 
-static const char *const hint_parts[] = {
+/* The instructions, shown only when asked for: one line before there is a
+ * selection, another once there is one. */
+static const char *const hover_hints[] = {
 	"DRAG TO SELECT",
-	"SPACE TO MOVE",
 	"ESC TO CANCEL",
 };
 
-#define HINT_COUNT ((int)(sizeof(hint_parts) / sizeof(hint_parts[0])))
+static const char *const selection_hints[] = {
+	"DRAG TO ADJUST",
+	"ENTER OR DOUBLE CLICK TO CAPTURE",
+	"ESC TO CANCEL",
+};
+
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 /* ------------------------------------------------------------------------
  * Backdrop
@@ -298,8 +305,9 @@ static void plaque_bounds(struct rectlist *list, const struct render_state *s,
  * Hover: the reticle and its guides
  * --------------------------------------------------------------------- */
 
-static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s) {
-	struct plaque p = plaque_measure(cr, s, hint_parts, HINT_COUNT, 10.0, 2.2);
+static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s,
+		const char *const *parts, int count) {
+	struct plaque p = plaque_measure(cr, s, parts, count, 10.0, 2.2);
 	p.x = floor((s->width - p.w) * 0.5);
 	p.y = floor(s->height - 64.0 * s->scale - p.h);
 	return p;
@@ -347,8 +355,10 @@ static void hover_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_set_source_rgb(cr, BLOOD);
 	cairo_fill(cr);
 
-	struct plaque p = hint_plaque(cr, s);
-	plaque_draw(cr, s, &p, hint_parts);
+	if (s->hints) {
+		struct plaque p = hint_plaque(cr, s, hover_hints, COUNT(hover_hints));
+		plaque_draw(cr, s, &p, hover_hints);
+	}
 }
 
 static void hover_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {
@@ -359,12 +369,14 @@ static void hover_bounds(cairo_t *cr, const struct render_state *s, struct rectl
 	add_rect(out, s, x - lw - 1, 0, 2 * lw + 3, s->height);
 	add_rect(out, s, x - m, y - m, 2 * m, 2 * m);
 
-	struct plaque p = hint_plaque(cr, s);
-	plaque_bounds(out, s, &p);
+	if (s->hints) {
+		struct plaque p = hint_plaque(cr, s, hover_hints, COUNT(hover_hints));
+		plaque_bounds(out, s, &p);
+	}
 }
 
 /* ------------------------------------------------------------------------
- * Selection: the frame, its studs, and the size plaque
+ * Selection: the frame, its handles, and the size plaque
  * --------------------------------------------------------------------- */
 
 static double frame_margin(const struct render_state *s) {
@@ -404,9 +416,27 @@ static struct plaque size_plaque(cairo_t *cr, const struct render_state *s, char
 	return p;
 }
 
+/* A bone stud: the handles of the frame. */
+static void stud(cairo_t *cr, const struct render_state *s, double cx, double cy) {
+	double r = 3.0 * s->scale, lw = line_width(s);
+
+	lozenge(cr, cx, cy, r + lw, r + lw);
+	cairo_set_source_rgba(cr, INK, 0.7);
+	cairo_fill(cr);
+	lozenge(cr, cx, cy, r, r);
+	cairo_set_source_rgb(cr, BONE);
+	cairo_fill(cr);
+}
+
 static void selection_draw(cairo_t *cr, const struct render_state *s) {
 	double u = s->scale, lw = line_width(s);
 	double x = s->sel.x, y = s->sel.y, w = s->sel.w, h = s->sel.h;
+
+	/* Under everything else, so the selection is never hidden by it. */
+	if (s->hints) {
+		struct plaque p = hint_plaque(cr, s, selection_hints, COUNT(selection_hints));
+		plaque_draw(cr, s, &p, selection_hints);
+	}
 
 	/* The selection itself: the screenshot, undimmed. */
 	cairo_set_source_surface(cr, s->bright, 0, 0);
@@ -438,31 +468,23 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_set_source_rgb(cr, BONE);
 	cairo_stroke(cr);
 
-	/* Studs at the middle of every edge that is long enough to carry one. */
-	double stud = 3.0 * u;
+	/* Handles: a stud on every corner, and at the middle of every edge that
+	 * is long enough to carry one more. */
+	if (w >= 24.0 * u && h >= 24.0 * u) {
+		stud(cr, s, g0x, g0y);
+		stud(cr, s, g1x, g0y);
+		stud(cr, s, g0x, g1y);
+		stud(cr, s, g1x, g1y);
+	}
 
 	if (w >= 150.0 * u) {
-		for (int i = 0; i < 2; i++) {
-			double sy = i == 0 ? g0y : g1y;
-			lozenge(cr, x + w * 0.5, sy, stud + lw, stud + lw);
-			cairo_set_source_rgba(cr, INK, 0.7);
-			cairo_fill(cr);
-			lozenge(cr, x + w * 0.5, sy, stud, stud);
-			cairo_set_source_rgb(cr, BONE);
-			cairo_fill(cr);
-		}
+		stud(cr, s, x + w * 0.5, g0y);
+		stud(cr, s, x + w * 0.5, g1y);
 	}
 
 	if (h >= 150.0 * u) {
-		for (int i = 0; i < 2; i++) {
-			double sx = i == 0 ? g0x : g1x;
-			lozenge(cr, sx, y + h * 0.5, stud + lw, stud + lw);
-			cairo_set_source_rgba(cr, INK, 0.7);
-			cairo_fill(cr);
-			lozenge(cr, sx, y + h * 0.5, stud, stud);
-			cairo_set_source_rgb(cr, BONE);
-			cairo_fill(cr);
-		}
+		stud(cr, s, g0x, y + h * 0.5);
+		stud(cr, s, g1x, y + h * 0.5);
 	}
 
 	char text[64];
@@ -484,6 +506,11 @@ static void selection_bounds(cairo_t *cr, const struct render_state *s, struct r
 	char text[64];
 	struct plaque p = size_plaque(cr, s, text, sizeof(text));
 	plaque_bounds(out, s, &p);
+
+	if (s->hints) {
+		struct plaque hint = hint_plaque(cr, s, selection_hints, COUNT(selection_hints));
+		plaque_bounds(out, s, &hint);
+	}
 }
 
 /* ------------------------------------------------------------------------

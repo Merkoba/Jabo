@@ -21,6 +21,8 @@ struct render_state {
 
 	bool selecting;
 	struct rect sel;
+
+	bool hints;              /* show the line of instructions */
 };
 
 /* Fills dst (width * height pixels) with the darkened, drained version of

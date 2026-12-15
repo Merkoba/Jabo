@@ -25,6 +25,7 @@ enum {
 	OPT_SHADOW = 256,
 	OPT_NO_DECORATION,
 	OPT_FONT,
+	OPT_HINTS,
 };
 
 struct config {
@@ -35,7 +36,7 @@ struct config {
 	const char *font;
 	double wait;
 	bool no_save, no_clipboard;
-	bool cursor, shadow, no_decoration;
+	bool cursor, shadow, no_decoration, hints;
 };
 
 void complain(const char *fmt, ...) {
@@ -53,7 +54,7 @@ static void usage(FILE *out) {
 		"Usage: jabo <mode> [options]\n"
 		"\n"
 		"Modes:\n"
-		"  region    Freeze the screen and drag out a rectangle\n"
+		"  region    Freeze the screen and select a rectangle\n"
 		"  window    The active window\n"
 		"  monitor   The active monitor (or the one named with --monitor)\n"
 		"  all       Every monitor in one image\n"
@@ -69,11 +70,13 @@ static void usage(FILE *out) {
 		"      --shadow         Window mode: include the window's shadow\n"
 		"      --no-decoration  Window mode: leave out the title bar and borders\n"
 		"      --font FAMILY    Region mode: font of the overlay (default: serif)\n"
+		"      --hints          Region mode: show the controls at the bottom\n"
 		"  -h, --help           Show this help\n"
 		"  -V, --version        Show the version\n"
 		"\n"
-		"In region mode: drag to select, hold Space to move the selection,\n"
-		"Escape or right click to cancel.\n"
+		"In region mode: drag to draw a rectangle, then drag it or its edges to\n"
+		"adjust it. Enter or a double click on it captures, Escape or a right\n"
+		"click cancels.\n"
 		"\n"
 		"The path of the saved file is printed on standard output.\n"
 		"Exit status: 0 captured, 1 error, 2 cancelled.\n",
@@ -289,6 +292,7 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 		{ "shadow", no_argument, NULL, OPT_SHADOW },
 		{ "no-decoration", no_argument, NULL, OPT_NO_DECORATION },
 		{ "font", required_argument, NULL, OPT_FONT },
+		{ "hints", no_argument, NULL, OPT_HINTS },
 		{ "help", no_argument, NULL, 'h' },
 		{ "version", no_argument, NULL, 'V' },
 		{ 0 },
@@ -336,6 +340,9 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 			break;
 		case OPT_FONT:
 			cfg->font = optarg;
+			break;
+		case OPT_HINTS:
+			cfg->hints = true;
 			break;
 		case 'h':
 			usage(stdout);
@@ -399,7 +406,7 @@ int main(int argc, char **argv) {
 	struct image *img = NULL;
 
 	if (is_region) {
-		enum region_result r = region_select(cfg.cursor, cfg.font, &img);
+		enum region_result r = region_select(cfg.cursor, cfg.font, cfg.hints, &img);
 
 		if (r == REGION_CANCELLED) {
 			kwin_close();
