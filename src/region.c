@@ -358,7 +358,7 @@ static void output_show(struct output *o) {
 	o->viewport = wp_viewporter_get_viewport(rg->viewporter, o->surface);
 
 	o->layer = zwlr_layer_shell_v1_get_layer_surface(rg->layer_shell, o->surface,
-		o->wl_output, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "jabo");
+		o->wl_output, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "on-screen-display");
 
 	zwlr_layer_surface_v1_add_listener(o->layer, &layer_listener, o);
 
