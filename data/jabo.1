@@ -1,0 +1,309 @@
+.\" SPDX-License-Identifier: GPL-3.0-or-later
+.TH JABO 1 "December 2026" "jabo 2.0.0" "User Commands"
+.SH NAME
+jabo \- a screenshot tool for KDE Plasma on Wayland that stays out of the way
+.SH SYNOPSIS
+.B jabo
+.I mode
+.RI [ options ]
+.SH DESCRIPTION
+.B jabo
+takes a screenshot, saves it to disk and copies it to the clipboard. No window
+opens and nothing asks what to do next. It is meant to be bound to keys, one
+for each mode.
+.PP
+The path of the saved file is printed on standard output.
+.SH MODES
+.TP
+.B region
+Freeze the screen and select a rectangle on it. See
+.B REGION MODE
+below.
+.TP
+.B window
+Capture the active window.
+.TP
+.B monitor
+Capture the active monitor, or the one named with
+.BR \-\-monitor .
+.TP
+.B all
+Capture every monitor into one image.
+.TP
+.B color
+Freeze the screen and pick the colour of a pixel. See
+.B COLOR MODE
+below.
+.B colour
+is accepted too.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-dir " \fIDIR\fR"
+Save into
+.IR DIR .
+The default is the
+.I Screenshots
+folder in the XDG pictures folder.
+.TP
+.BR \-f ", " \-\-file " \fIFILE\fR"
+Save to exactly this file instead, overwriting it if it is there.
+.TP
+.BR \-n ", " \-\-no\-save
+Do not write a file.
+.TP
+.BR \-c ", " \-\-no\-clipboard
+Do not copy to the clipboard.
+.TP
+.BR \-m ", " \-\-monitor " \fINAME\fR"
+The monitor for monitor mode and for
+.BR \-\-geometry ,
+for instance
+.BR DP\-1 .
+.TP
+.BR \-p ", " \-\-pointer
+Include the mouse pointer.
+.TP
+.BR \-w ", " \-\-wait " \fISECONDS\fR"
+Wait before capturing.
+.TP
+.BI \-\-format " FORMAT"
+The format of the file:
+.BR png ,
+.B jpg
+or
+.BR webp .
+The default is
+.BR png ,
+or what the name given to
+.B \-\-file
+ends in. The clipboard always gets a PNG.
+.TP
+.BI \-\-quality " N"
+For
+.B jpg
+and
+.BR webp :
+1 to 100, by default 90. WebP at 100 is lossless.
+.TP
+.BI \-\-name " PATTERN"
+The name of the file without its extension, as a
+.BR strftime (3)
+pattern. The default is
+.BR ss_%Y%m%d_%H%M .
+Nothing is ever overwritten: a second file of the same name gets a number
+after it.
+.TP
+.B \-\-notify
+Show a notification after a capture too, not only when one fails.
+.TP
+.B \-\-shadow
+Window mode: include the window's shadow.
+.TP
+.B \-\-no\-decoration
+Window mode: leave out the title bar and the borders.
+.TP
+.B \-\-last
+Region mode: capture the region that was selected last time again, on the
+same monitor, without showing anything.
+.TP
+.BI \-\-geometry " X,Y,WxH"
+Region mode: capture this rectangle without showing anything. It is counted
+in the pixels of the active monitor, or of the one given with
+.BR \-\-monitor .
+.TP
+.BI \-\-aspect " W:H"
+Region mode: keep the rectangle in this shape while it is drawn and resized,
+.B 16:9
+for instance. A window selected with a click keeps its own shape.
+.TP
+.BI \-\-size " WxH"
+Region mode: select a rectangle of exactly this size, in the monitor's
+pixels. It follows the pointer until a click puts it down, and can then be
+moved but not resized. Of
+.B \-\-aspect
+and
+.B \-\-size
+the one given last counts.
+.TP
+.BI \-\-font " FAMILY"
+Region mode: the font of the overlay. The default is
+.BR sans\-serif .
+.TP
+.B \-\-hints
+Region mode: show a reminder of the controls at the bottom of the screen.
+.TP
+.B \-\-no\-magnifier
+Region mode: no close-up of the pixels next to the pointer.
+.TP
+.B \-\-no\-snap
+Region mode: a click does not select the window under the pointer.
+.TP
+.BI \-\-color\-format " FORMAT"
+Color mode: how the colour is written,
+.B hex
+(#1a2b3c, the default),
+.B rgb
+(rgb(26, 43, 60)) or
+.B hsl
+(hsl(210, 40%, 17%)).
+.TP
+.BI \-\-config " FILE"
+Read the defaults from
+.I FILE
+instead of the usual configuration file.
+.TP
+.B \-\-no\-config
+Do not read a configuration file.
+.TP
+.BR \-h ", " \-\-help
+Show the help.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH REGION MODE
+The screen freezes and dims. Whatever is selected is lit back up inside a thin
+frame, with its size in pixels underneath. The rectangle stays up, to be
+moved and resized, until it is confirmed.
+.TP
+.B Drag on the dark
+Draw a rectangle, replacing any earlier one.
+.TP
+.B Shift while dragging
+Make the rectangle a square.
+.TP
+.B Space while drawing
+Move the rectangle instead of sizing it.
+.TP
+.B Click a window
+Select exactly that window.
+.TP
+.B Drag inside the rectangle
+Move it.
+.TP
+.B Drag an edge or a corner
+Resize it.
+.TP
+.B Arrow keys
+Move the rectangle by one pixel.
+.TP
+.B Ctrl + arrow keys
+Resize it by one pixel, from its bottom right corner.
+.TP
+.B Shift with either
+Ten pixels at a time.
+.TP
+.B Enter, Ctrl+S, or a double click on the rectangle
+Take the screenshot.
+.TP
+.B Esc or a right click
+Cancel.
+.PP
+A selection lives on one monitor.
+.SH COLOR MODE
+The screen freezes, undimmed, and a magnifier next to the pointer shows the
+pixels around it together with the colour of the one in the middle. A click,
+or
+.BR Enter ,
+takes that colour;
+.B Esc
+or a right click cancels.
+.PP
+The colour is printed on standard output and copied to the clipboard as text.
+No file is written, so the options that are about files do nothing here.
+.SH CONFIGURATION
+Defaults are read from
+.I $XDG_CONFIG_HOME/jabo/config
+(usually
+.IR ~/.config/jabo/config )
+when it is there. Each line sets one of the long options above, written
+without the dashes. An option that takes a value is given one after an equals
+sign; a switch stands alone, or is set to
+.B yes
+or
+.BR no .
+Lines that start with # are comments.
+.PP
+.RS
+.nf
+# Where and how captures are kept
+dir = ~/Pictures/Shots
+format = webp
+quality = 95
+name = shot_%F_%H%M%S
+
+# The region overlay
+hints
+font = Noto Sans
+no\-snap = no
+.fi
+.RE
+.PP
+The command line is read after the file and wins over it. A switch that the
+file turns on cannot be turned off from the command line, short of
+.BR \-\-no\-config .
+.PP
+.BR file ,
+.BR last ,
+.B geometry
+and
+.B config
+describe a single capture and cannot be set in the file. A mistake in the
+file is an error: jabo says which line and takes no screenshot.
+.SH EXIT STATUS
+.TP
+.B 0
+A screenshot was taken, or a colour picked.
+.TP
+.B 1
+Something went wrong. When jabo was not started from a terminal, the reason
+is shown as a desktop notification.
+.TP
+.B 2
+The selection was cancelled.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/jabo/config
+The configuration file.
+.TP
+.I $XDG_STATE_HOME/jabo/last\-region
+The region that
+.B \-\-last
+captures again.
+.SH EXAMPLES
+Capture a region and hand the file to another program:
+.PP
+.RS
+.nf
+file=$(jabo region) && some\-uploader "$file"
+.fi
+.RE
+.PP
+Capture a rectangle of one monitor without any interface:
+.PP
+.RS
+.nf
+jabo region \-\-geometry 0,0,1280x720 \-\-monitor DP\-1
+.fi
+.RE
+.PP
+Select a 16:9 region, or place one that is exactly 1280 by 720:
+.PP
+.RS
+.nf
+jabo region \-\-aspect 16:9
+jabo region \-\-size 1280x720
+.fi
+.RE
+.PP
+Pick a colour as rgb(), without touching the clipboard:
+.PP
+.RS
+.nf
+jabo color \-\-color\-format rgb \-\-no\-clipboard
+.fi
+.RE
+.SH NOTES
+Only one jabo runs at a time. jabo needs KWin: it captures through the
+.B org.kde.KWin.ScreenShot2
+D-Bus interface, which KWin only opens to programs whose installed desktop
+file asks for it.

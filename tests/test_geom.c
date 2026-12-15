@@ -29,6 +29,88 @@ static void test_rect_parse(void) {
 	CHECK(!rect_parse("a,b,cxd", &r));
 }
 
+static void test_size_and_aspect(void) {
+	int a = 0, b = 0;
+
+	CHECK(size_parse("1280x720", &a, &b) && a == 1280 && b == 720);
+	CHECK(size_parse("1x1", &a, &b) && a == 1 && b == 1);
+	CHECK(!size_parse("1280", &a, &b));
+	CHECK(!size_parse("1280x", &a, &b));
+	CHECK(!size_parse("0x720", &a, &b));
+	CHECK(!size_parse("1280x720 ", &a, &b));
+	CHECK(!size_parse("1280:720", &a, &b));
+
+	CHECK(aspect_parse("16:9", &a, &b) && a == 16 && b == 9);
+	CHECK(aspect_parse("4x3", &a, &b) && a == 4 && b == 3);
+	CHECK(aspect_parse("1/1", &a, &b) && a == 1 && b == 1);
+	CHECK(!aspect_parse("16", &a, &b));
+	CHECK(!aspect_parse("16:", &a, &b));
+	CHECK(!aspect_parse("0:9", &a, &b));
+	CHECK(!aspect_parse("16:-9", &a, &b));
+	CHECK(!aspect_parse("16:9:1", &a, &b));
+	CHECK(!aspect_parse("1.5:1", &a, &b));
+}
+
+static void test_rect_drag(void) {
+	struct rect r;
+
+	/* No ratio: the two points, whichever way round, both inclusive. */
+	r = rect_drag(10, 20, 109, 69, true, true, 0, 0, 1920, 1080);
+	CHECK(same(&r, 10, 20, 100, 50));
+	r = rect_drag(109, 69, 10, 20, true, true, 0, 0, 1920, 1080);
+	CHECK(same(&r, 10, 20, 100, 50));
+	r = rect_drag(5, 5, 5, 5, true, true, 0, 0, 1920, 1080);
+	CHECK(same(&r, 5, 5, 1, 1));
+
+	/* A corner with a ratio: the axis pulled further decides. */
+	r = rect_drag(100, 100, 259, 120, true, true, 16, 9, 1920, 1080);
+	CHECK(same(&r, 100, 100, 160, 90));
+	r = rect_drag(100, 100, 120, 189, true, true, 16, 9, 1920, 1080);
+	CHECK(same(&r, 100, 100, 160, 90));
+
+	/* Pulled up and to the left, it grows away from the anchor. */
+	r = rect_drag(500, 500, 341, 490, true, true, 16, 9, 1920, 1080);
+	CHECK(same(&r, 341, 411, 160, 90));
+
+	/* A square. */
+	r = rect_drag(0, 0, 49, 9, true, true, 1, 1, 1920, 1080);
+	CHECK(same(&r, 0, 0, 50, 50));
+
+	/* It stops where the monitor does, still in shape. */
+	r = rect_drag(1000, 1000, 1900, 1010, true, true, 1, 1, 1920, 1080);
+	CHECK(same(&r, 1000, 1000, 80, 80));
+	r = rect_drag(1900, 100, 1919, 900, true, true, 1, 1, 1920, 1080);
+	CHECK(same(&r, 1900, 100, 20, 20));
+	r = rect_drag(10, 10, 0, 500, true, true, 1, 1, 1920, 1080);
+	CHECK(same(&r, 0, 10, 11, 11));
+
+	/* An edge: 160 wide from x = 100, and the height follows around the
+	 * middle of the 100 rows it had. */
+	r = rect_drag(100, 200, 259, 299, true, false, 16, 9, 1920, 1080);
+	CHECK(same(&r, 100, 205, 160, 90));
+	r = rect_drag(100, 200, 299, 289, false, true, 16, 9, 1920, 1080);
+	CHECK(same(&r, 120, 200, 160, 90));
+
+	/* The left edge pulled left: the right one stays. */
+	r = rect_drag(259, 200, 100, 299, true, false, 16, 9, 1920, 1080);
+	CHECK(same(&r, 100, 205, 160, 90));
+
+	/* The axis that follows an edge is pushed back onto the monitor, and
+	 * the edge stops when that axis is full. */
+	r = rect_drag(0, 0, 399, 9, true, false, 1, 1, 1920, 1080);
+	CHECK(same(&r, 0, 0, 400, 400));
+	r = rect_drag(0, 500, 1919, 509, true, false, 1, 1, 1920, 1080);
+	CHECK(same(&r, 0, 0, 1080, 1080));
+
+	/* A ratio does nothing to a rectangle that is not being pulled. */
+	r = rect_drag(10, 20, 109, 69, false, false, 1, 1, 1920, 1080);
+	CHECK(same(&r, 10, 20, 100, 50));
+
+	/* Never less than a pixel. */
+	r = rect_drag(10, 10, 10, 10, true, true, 1, 100, 1920, 1080);
+	CHECK(r.w == 1 && r.h == 100);
+}
+
 /* Two monitors side by side, the second at 1.5x; windows topmost first. */
 static const char report[] =
 	"S\t0\t0\t1920\t1080\tDP-1\n"
@@ -97,6 +179,8 @@ static void test_snap_at(void) {
 
 int main(void) {
 	test_rect_parse();
+	test_size_and_aspect();
+	test_rect_drag();
 	test_snap_build();
 	test_snap_at();
 	return check_result();

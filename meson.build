@@ -68,6 +68,7 @@ endforeach
 executable(
   'jabo',
   'src/main.c',
+  'src/conf.c',
   'src/geom.c',
   'src/image.c',
   'src/kwin.c',
@@ -115,6 +116,36 @@ test(
     dependencies: [libm],
     install: false,
   ),
+)
+
+test(
+  'conf',
+  executable(
+    'test-conf',
+    'tests/test_conf.c',
+    'src/conf.c',
+    include_directories: 'src',
+    install: false,
+  ),
+)
+
+install_man('data/jabo.1')
+
+# Completions, each where its shell looks for them.
+install_data(
+  'data/completions/jabo.fish',
+  install_dir: datadir / 'fish' / 'vendor_completions.d',
+)
+
+install_data(
+  'data/completions/jabo.bash',
+  rename: 'jabo',
+  install_dir: datadir / 'bash-completion' / 'completions',
+)
+
+install_data(
+  'data/completions/_jabo',
+  install_dir: datadir / 'zsh' / 'site-functions',
 )
 
 # KWin only lets a program take screenshots when an installed desktop file

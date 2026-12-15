@@ -16,8 +16,9 @@
 struct keeper {
 	struct wl_seat *seat;
 	struct ext_data_control_manager_v1 *manager;
-	const uint8_t *png;
+	const uint8_t *data;
 	size_t len;
+	bool text;
 	bool replaced;
 };
 
@@ -28,7 +29,7 @@ static void source_send(void *data, struct ext_data_control_source_v1 *source,
 	(void)source, (void)mime;
 
 	while (sent < k->len) {
-		ssize_t n = write(fd, k->png + sent, k->len - sent);
+		ssize_t n = write(fd, k->data + sent, k->len - sent);
 
 		if (n < 0 && errno == EINTR) {
 			continue;
@@ -119,8 +120,8 @@ static const struct wl_registry_listener registry_listener = {
 	.global_remove = registry_global_remove,
 };
 
-static void keeper_main(const uint8_t *png, size_t len, int ready_fd) {
-	struct keeper k = { .png = png, .len = len };
+static void keeper_main(const uint8_t *data, size_t len, bool text, int ready_fd) {
+	struct keeper k = { .data = data, .len = len, .text = text };
 
 	setsid();
 	prctl(PR_SET_NAME, "jabo-clipboard");
@@ -155,7 +156,20 @@ static void keeper_main(const uint8_t *png, size_t len, int ready_fd) {
 		ext_data_control_manager_v1_create_data_source(k.manager);
 
 	ext_data_control_source_v1_add_listener(source, &source_listener, &k);
-	ext_data_control_source_v1_offer(source, "image/png");
+
+	if (k.text) {
+		/* The same bytes under every name a program might ask for. */
+		static const char *const types[] = {
+			"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT",
+		};
+
+		for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+			ext_data_control_source_v1_offer(source, types[i]);
+		}
+	}
+	else {
+		ext_data_control_source_v1_offer(source, "image/png");
+	}
 
 	struct ext_data_control_device_v1 *device =
 		ext_data_control_manager_v1_get_data_device(k.manager, k.seat);
@@ -186,7 +200,7 @@ static void keeper_main(const uint8_t *png, size_t len, int ready_fd) {
 	_exit(0);
 }
 
-bool clipboard_offer_png(const uint8_t *png, size_t len) {
+static bool offer(const uint8_t *data, size_t len, bool text) {
 	int fds[2];
 
 	if (pipe2(fds, O_CLOEXEC) < 0) {
@@ -211,7 +225,7 @@ bool clipboard_offer_png(const uint8_t *png, size_t len) {
 			_exit(0);
 		}
 
-		keeper_main(png, len, fds[1]);
+		keeper_main(data, len, text, fds[1]);
 		_exit(0);
 	}
 
@@ -229,8 +243,16 @@ bool clipboard_offer_png(const uint8_t *png, size_t len) {
 	close(fds[0]);
 
 	if (!ok) {
-		complain("clipboard: the image was not copied");
+		complain("clipboard: the %s was not copied", text ? "text" : "image");
 	}
 
 	return ok;
+}
+
+bool clipboard_offer_png(const uint8_t *png, size_t len) {
+	return offer(png, len, false);
+}
+
+bool clipboard_offer_text(const char *text) {
+	return offer((const uint8_t *)text, strlen(text), true);
 }

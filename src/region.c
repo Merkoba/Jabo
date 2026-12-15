@@ -155,12 +155,47 @@ struct region {
 static void output_draw(struct output *o);
 static const struct rect *snap_under(const struct region *rg, const struct output *o);
 
-static struct rect drag_rect(const struct region *rg) {
-	int x0 = rg->ax < rg->cx ? rg->ax : rg->cx;
-	int y0 = rg->ay < rg->cy ? rg->ay : rg->cy;
+static bool shift_held(struct region *rg) {
+	struct seat *seat;
+
+	wl_list_for_each(seat, &rg->seats, link) {
+		if (seat->shift_left || seat->shift_right) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* The rectangle the drag in progress makes: from the anchor to the corner,
+ * held to the shape that was asked for, or to a square while Shift is down. */
+static struct rect drag_rect(struct region *rg) {
+	const struct image *shot = rg->grab->shot;
+	int num = rg->opt->aspect_num, den = rg->opt->aspect_den;
+
+	if (num < 1 && shift_held(rg)) {
+		num = den = 1;
+	}
+
+	return rect_drag(rg->ax, rg->ay, rg->cx, rg->cy, rg->follow_x, rg->follow_y,
+		num, den, shot->width, shot->height);
+}
+
+static bool is_fixed(const struct region *rg) {
+	return rg->opt->fixed_w > 0 && rg->opt->fixed_h > 0;
+}
+
+/* A rectangle of the set size around the pointer, as far as the monitor
+ * lets it be. */
+static struct rect fixed_rect(const struct region *rg, const struct output *o) {
+	int w = o->shot->width, h = o->shot->height;
+	int fw = rg->opt->fixed_w < w ? rg->opt->fixed_w : w;
+	int fh = rg->opt->fixed_h < h ? rg->opt->fixed_h : h;
 
 	return (struct rect){
-		x0, y0, abs(rg->cx - rg->ax) + 1, abs(rg->cy - rg->ay) + 1,
+		clampi((int)floor(rg->px) - fw / 2, 0, w - fw),
+		clampi((int)floor(rg->py) - fh / 2, 0, h - fh),
+		fw, fh,
 	};
 }
 
@@ -208,7 +243,7 @@ static const struct wl_buffer_listener buffer_listener = {
 static void output_draw(struct output *o) {
 	struct region *rg = o->rg;
 
-	if (!o->configured || !o->surface) {
+	if (!o->configured || !o->surface || rg->done) {
 		return;
 	}
 
@@ -250,7 +285,11 @@ static void output_draw(struct output *o) {
 		.font = rg->opt->font,
 		.hints = rg->opt->hints,
 		.can_snap = o->snap.n > 0,
+		.fixed = is_fixed(rg),
+		.pick = rg->opt->pick,
 	};
+
+	char colour[32];
 
 	if (rg->have && rg->target == o) {
 		state.selecting = true;
@@ -261,10 +300,17 @@ static void output_draw(struct output *o) {
 		if (rg->opt->magnifier && rg->grab == o && !rg->pending &&
 				(rg->drag == DRAG_NEW || rg->drag == DRAG_SIZE)) {
 			state.loupe = true;
-			state.loupe_x = rg->follow_x ? rg->cx : clampi((int)floor(rg->px), 0, w - 1);
-			state.loupe_y = rg->follow_y ? rg->cy : clampi((int)floor(rg->py), 0, h - 1);
-			state.loupe_dx = rg->follow_x && rg->cx < rg->ax ? -1 : 1;
-			state.loupe_dy = rg->follow_y && rg->cy < rg->ay ? -1 : 1;
+			/* Of the rectangle's own corner, which is not where the pointer
+			 * is when a shape is being kept. */
+			bool left = rg->follow_x && rg->cx < rg->ax;
+			bool up = rg->follow_y && rg->cy < rg->ay;
+
+			state.loupe_x = !rg->follow_x ? clampi((int)floor(rg->px), 0, w - 1) :
+				(left ? rg->sel.x : rg->sel.x + rg->sel.w - 1);
+			state.loupe_y = !rg->follow_y ? clampi((int)floor(rg->py), 0, h - 1) :
+				(up ? rg->sel.y : rg->sel.y + rg->sel.h - 1);
+			state.loupe_dx = left ? -1 : 1;
+			state.loupe_dy = up ? -1 : 1;
 		}
 	}
 	else if (rg->focus == o) {
@@ -272,11 +318,22 @@ static void output_draw(struct output *o) {
 		state.hover_x = rg->px;
 		state.hover_y = rg->py;
 
-		if (rg->opt->magnifier) {
+		if (state.fixed) {
+			/* Not put down yet: the rectangle goes where the pointer does. */
+			state.selecting = true;
+			state.sel = fixed_rect(rg, o);
+		}
+		else if (rg->opt->magnifier || state.pick) {
 			state.loupe = true;
 			state.loupe_x = clampi((int)floor(rg->px), 0, w - 1);
 			state.loupe_y = clampi((int)floor(rg->py), 0, h - 1);
 			state.loupe_dx = state.loupe_dy = 1;
+		}
+
+		if (state.pick) {
+			state.pick_pixel = o->shot->px[(size_t)state.loupe_y * w + state.loupe_x];
+			color_text(state.pick_pixel, rg->opt->color_format, colour, sizeof(colour));
+			state.pick_text = colour;
 		}
 	}
 
@@ -527,6 +584,11 @@ static int grip_at(const struct region *rg, const struct output *o) {
 	double x0 = rg->sel.x, x1 = rg->sel.x + rg->sel.w;
 	double y0 = rg->sel.y, y1 = rg->sel.y + rg->sel.h;
 
+	/* A rectangle of a set size has no edges to pull, only an inside. */
+	if (is_fixed(rg)) {
+		return rg->px >= x0 && rg->px < x1 && rg->py >= y0 && rg->py < y1 ? GRIP_INSIDE : 0;
+	}
+
 	if (rg->px < x0 - reach || rg->px > x1 + reach ||
 			rg->py < y0 - reach || rg->py > y1 + reach) {
 		return 0;
@@ -739,9 +801,50 @@ static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time
 	seat_update_cursor(seat, false);
 }
 
+/* Takes the pixel under the pointer, and with that the overlay is done. */
+static void pick_pixel(struct region *rg, struct output *o) {
+	rg->target = o;
+	rg->have = true;
+	rg->sel = (struct rect){
+		clampi((int)floor(rg->px), 0, o->shot->width - 1),
+		clampi((int)floor(rg->py), 0, o->shot->height - 1), 1, 1,
+	};
+	rg->done = true;
+}
+
+/* Puts a rectangle of the set size down around the pointer, replacing any
+ * earlier one. */
+static void fixed_place(struct region *rg, struct output *o) {
+	struct output *old = rg->have ? rg->target : NULL;
+
+	rg->target = o;
+	rg->have = true;
+	rg->sel = fixed_rect(rg, o);
+
+	if (old != o) {
+		output_schedule(old);
+	}
+
+	output_schedule(o);
+}
+
 static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
+	if (rg->opt->pick) {
+		pick_pixel(rg, o);
+		return;
+	}
+
 	int grip = grip_at(rg, o);
 	int x = (int)floor(rg->px), y = (int)floor(rg->py);
+
+	/* A press on the dark puts the rectangle of a set size there, and has
+	 * hold of it from then on: it is the first half of a double click, and
+	 * the start of a move. */
+	if (grip == 0 && is_fixed(rg)) {
+		fixed_place(rg, o);
+		grip = GRIP_INSIDE;
+		rg->clicked = false;
+	}
 
 	if (grip) {
 		double slop = DOUBLE_CLICK_SLOP * o->shot->width / o->logical_w;
@@ -918,7 +1021,24 @@ static void nudge(struct region *rg, struct seat *seat, uint32_t key) {
 	int dx = key == KEY_LEFT ? -step : (key == KEY_RIGHT ? step : 0);
 	int dy = key == KEY_UP ? -step : (key == KEY_DOWN ? step : 0);
 
-	if (seat->ctrl_left || seat->ctrl_right) {
+	int num = rg->opt->aspect_num, den = rg->opt->aspect_den;
+
+	if ((seat->ctrl_left || seat->ctrl_right) && is_fixed(rg)) {
+		return;
+	}
+
+	if ((seat->ctrl_left || seat->ctrl_right) && num > 0 && den > 0) {
+		/* The other side follows, and a step that would push either off
+		 * the monitor is not taken. */
+		int nw = dx ? rg->sel.w + dx : (int)lround((double)(rg->sel.h + dy) * num / den);
+		int nh = dx ? (int)lround((double)(rg->sel.w + dx) * den / num) : rg->sel.h + dy;
+
+		if (nw >= 1 && nh >= 1 && rg->sel.x + nw <= w && rg->sel.y + nh <= h) {
+			rg->sel.w = nw;
+			rg->sel.h = nh;
+		}
+	}
+	else if (seat->ctrl_left || seat->ctrl_right) {
 		rg->sel.w = clampi(rg->sel.w + dx, 1, w - rg->sel.x);
 		rg->sel.h = clampi(rg->sel.h + dy, 1, h - rg->sel.y);
 	}
@@ -1031,11 +1151,20 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 	else if (key == KEY_RIGHTCTRL) {
 		seat->ctrl_right = pressed;
 	}
-	else if (key == KEY_LEFTSHIFT) {
-		seat->shift_left = pressed;
-	}
-	else if (key == KEY_RIGHTSHIFT) {
-		seat->shift_right = pressed;
+	else if (key == KEY_LEFTSHIFT || key == KEY_RIGHTSHIFT) {
+		if (key == KEY_LEFTSHIFT) {
+			seat->shift_left = pressed;
+		}
+		else {
+			seat->shift_right = pressed;
+		}
+
+		/* Shift squares a rectangle that is being drawn or pulled, and lets
+		 * go of it again, without waiting for the pointer to move. */
+		if ((rg->drag == DRAG_NEW || rg->drag == DRAG_SIZE) && !rg->pending) {
+			rg->sel = drag_rect(rg);
+			output_schedule(rg->grab);
+		}
 	}
 	else if (is_arrow(key)) {
 		if (pressed) {
@@ -1048,8 +1177,22 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 	}
 	else if ((key == KEY_ENTER || key == KEY_KPENTER
 			|| (key == KEY_S && (seat->ctrl_left || seat->ctrl_right))) && pressed) {
-		/* Confirms whatever is selected, also in the middle of a drag. */
-		if (rg->have) {
+		struct output *o = rg->focus;
+		bool aimed = o && o->configured;
+
+		/* Confirms whatever is selected, also in the middle of a drag. With
+		 * nothing selected it takes what the pointer is showing, where that
+		 * is all there is to choose: a pixel, or a rectangle of a set size. */
+		if (rg->opt->pick) {
+			if (aimed) {
+				pick_pixel(rg, o);
+			}
+		}
+		else if (rg->have) {
+			rg->done = true;
+		}
+		else if (aimed && is_fixed(rg)) {
+			fixed_place(rg, o);
 			rg->done = true;
 		}
 	}
@@ -1202,7 +1345,7 @@ static const struct wl_registry_listener registry_listener = {
  * Entry point
  * --------------------------------------------------------------------- */
 
-static bool output_freeze(struct output *o, bool cursor) {
+static bool output_freeze(struct output *o, bool cursor, bool pick) {
 	if (!o->name) {
 		return false;
 	}
@@ -1220,7 +1363,13 @@ static bool output_freeze(struct output *o, bool cursor) {
 		return false;
 	}
 
-	render_backdrop(o->shot, o->backdrop);
+	/* A colour is picked from the screen as it is, not from a dimmed one. */
+	if (pick) {
+		memcpy(o->backdrop, o->shot->px, count * 4);
+	}
+	else {
+		render_backdrop(o->shot, o->backdrop);
+	}
 
 	o->bright = cairo_image_surface_create_for_data((unsigned char *)o->shot->px,
 		CAIRO_FORMAT_RGB24, o->shot->width, o->shot->height, o->shot->width * 4);
@@ -1331,7 +1480,7 @@ enum region_result region_select(const struct region_options *opt, struct region
 
 	/* Freeze every monitor before anything of ours is on screen. */
 	wl_list_for_each_safe(o, o_next, &rg.outputs, link) {
-		if (!output_freeze(o, opt->cursor)) {
+		if (!output_freeze(o, opt->cursor, opt->pick)) {
 			output_destroy(o);
 		}
 	}
@@ -1343,7 +1492,7 @@ enum region_result region_select(const struct region_options *opt, struct region
 
 	/* Where the windows are, also from before the overlay: it would be one
 	 * of them. Doing without is fine. */
-	if (opt->snap) {
+	if (opt->snap && !opt->pick && !is_fixed(&rg)) {
 		char *layout = kwin_query_layout();
 
 		if (layout) {

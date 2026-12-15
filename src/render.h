@@ -25,6 +25,17 @@ struct render_state {
 	bool hints;              /* show the line of instructions */
 	bool can_snap;           /* a click on a window selects it: say so */
 
+	/* The rectangle has a set size: it is put down and moved, never sized.
+	 * Until it is put down it follows the pointer, and then both `hover`
+	 * and `selecting` are set. */
+	bool fixed;
+
+	/* Picking a colour instead of a rectangle: the magnifier is larger and
+	 * names the colour of the pixel in its middle. */
+	bool pick;
+	uint32_t pick_pixel;
+	const char *pick_text;
+
 	/* The window a click would select, outlined. */
 	bool snap;
 	struct rect snap_rect;

@@ -1,0 +1,58 @@
+#compdef jabo
+
+# Completions for jabo.
+
+_jabo_monitors() {
+    local file
+    local -a names
+
+    for file in /sys/class/drm/card*-*/status(N); do
+        [[ "$(<$file)" == connected ]] || continue
+        names+=(${${file:h:t}#card*-})
+    done
+
+    _describe -t monitors monitor names
+}
+
+_jabo() {
+    local -a modes
+
+    modes=(
+        'region:select a rectangle on a frozen screen'
+        'window:the active window'
+        'monitor:the active monitor'
+        'all:every monitor in one image'
+        'color:pick the colour of a pixel'
+    )
+
+    _arguments -s \
+        '(-d --dir)'{-d,--dir}'[save into this folder]:folder:_files -/' \
+        '(-f --file)'{-f,--file}'[save to exactly this file]:file:_files' \
+        '(-n --no-save)'{-n,--no-save}'[do not write a file]' \
+        '(-c --no-clipboard)'{-c,--no-clipboard}'[do not copy to the clipboard]' \
+        '(-m --monitor)'{-m,--monitor}'[monitor to capture]:monitor:_jabo_monitors' \
+        '(-p --pointer)'{-p,--pointer}'[include the mouse pointer]' \
+        '(-w --wait)'{-w,--wait}'[wait before capturing]:seconds:' \
+        '--format[file format]:format:(png jpg webp)' \
+        '--quality[jpg and webp quality]:quality (1-100):' \
+        '--name[file name as a strftime pattern]:pattern:' \
+        '--notify[show a notification after a capture too]' \
+        "--shadow[window mode\: include the window's shadow]" \
+        '--no-decoration[window mode\: leave out title bar and borders]' \
+        '--last[region mode\: capture the last region again]' \
+        '--geometry[region mode\: capture this rectangle without asking]:X,Y,WxH:' \
+        '--aspect[region mode\: keep this shape]:ratio:(1\:1 4\:3 3\:2 16\:9 16\:10 21\:9 9\:16)' \
+        '--size[region mode\: exactly this size]:WxH:' \
+        '--font[region mode\: font of the overlay]:font family:' \
+        '--hints[region mode\: show the controls]' \
+        '--no-magnifier[region mode\: no close-up next to the pointer]' \
+        '--no-snap[region mode\: a click does not select a window]' \
+        '--color-format[color mode\: how the colour is written]:format:(hex rgb hsl)' \
+        '--config[read the defaults from this file]:file:_files' \
+        '--no-config[do not read a configuration file]' \
+        '(- *)'{-h,--help}'[show the help]' \
+        '(- *)'{-V,--version}'[show the version]' \
+        '1:mode:(($modes))'
+}
+
+_jabo "$@"

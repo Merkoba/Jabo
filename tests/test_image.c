@@ -383,6 +383,43 @@ static void test_format_names(void) {
 	CHECK(strcmp(image_format_extension(IMAGE_WEBP), "webp") == 0);
 }
 
+static bool colour_is(uint32_t pixel, enum color_format format, const char *want) {
+	char text[32];
+
+	color_text(pixel, format, text, sizeof(text));
+	return strcmp(text, want) == 0;
+}
+
+static void test_colours(void) {
+	enum color_format f = COLOR_HEX;
+
+	CHECK(color_format_from_name("hex", &f) && f == COLOR_HEX);
+	CHECK(color_format_from_name("RGB", &f) && f == COLOR_RGB);
+	CHECK(color_format_from_name("hsl", &f) && f == COLOR_HSL);
+	CHECK(!color_format_from_name("cmyk", &f));
+	CHECK(!color_format_from_name("", &f));
+
+	CHECK(colour_is(0xff1a2b3cu, COLOR_HEX, "#1a2b3c"));
+	CHECK(colour_is(0xff000000u, COLOR_HEX, "#000000"));
+	CHECK(colour_is(0xffffffffu, COLOR_HEX, "#ffffff"));
+	CHECK(colour_is(0xff1a2b3cu, COLOR_RGB, "rgb(26, 43, 60)"));
+	CHECK(colour_is(0xffffffffu, COLOR_RGB, "rgb(255, 255, 255)"));
+
+	/* Greys have no hue and no saturation. */
+	CHECK(colour_is(0xff000000u, COLOR_HSL, "hsl(0, 0%, 0%)"));
+	CHECK(colour_is(0xffffffffu, COLOR_HSL, "hsl(0, 0%, 100%)"));
+	CHECK(colour_is(0xff808080u, COLOR_HSL, "hsl(0, 0%, 50%)"));
+
+	CHECK(colour_is(0xffff0000u, COLOR_HSL, "hsl(0, 100%, 50%)"));
+	CHECK(colour_is(0xff00ff00u, COLOR_HSL, "hsl(120, 100%, 50%)"));
+	CHECK(colour_is(0xff0000ffu, COLOR_HSL, "hsl(240, 100%, 50%)"));
+	CHECK(colour_is(0xffff00ffu, COLOR_HSL, "hsl(300, 100%, 50%)"));
+	CHECK(colour_is(0xff1a2b3cu, COLOR_HSL, "hsl(210, 40%, 17%)"));
+
+	/* A hue just short of a full turn does not round up to 360. */
+	CHECK(colour_is(0xffff0001u, COLOR_HSL, "hsl(0, 100%, 50%)"));
+}
+
 int main(void) {
 	test_new();
 	test_crop();
@@ -393,5 +430,6 @@ int main(void) {
 	test_jpeg();
 	test_webp();
 	test_format_names();
+	test_colours();
 	return check_result();
 }

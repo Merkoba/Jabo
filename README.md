@@ -13,7 +13,8 @@ There are three modes, meant to be bound to keys:
 | `jabo window` | The active window |
 | `jabo monitor` | The active monitor |
 
-A fourth, `jabo all`, captures every monitor into one image.
+A fourth, `jabo all`, captures every monitor into one image, and
+`jabo color` picks a colour off the screen instead of a picture.
 
 ## Region mode
 
@@ -28,6 +29,7 @@ confirm it.
 | Input | Effect |
 | --- | --- |
 | Drag on the dark | Draw a rectangle, replacing any earlier one |
+| Hold `Shift` while dragging | Make the rectangle a square |
 | Hold `Space` while drawing | Move the rectangle instead of sizing it |
 | Click a window | Select exactly that window |
 | Drag inside the rectangle | Move it |
@@ -59,6 +61,28 @@ or shift anything.
 
 A selection lives on one monitor; it cannot span two.
 
+### A set shape or size
+
+`--aspect W:H` keeps the rectangle in one shape while it is drawn and
+resized, whichever corner or edge is pulled:
+
+```sh
+jabo region --aspect 16:9
+```
+
+A window selected with a click keeps its own shape.
+
+`--size WxH` goes further and fixes the size, in the monitor's pixels. The
+rectangle follows the pointer until a click puts it down; after that it can
+be moved, with the pointer or the arrow keys, but not resized. `Enter`
+captures it wherever it is, and so does a double click.
+
+```sh
+jabo region --size 1280x720
+```
+
+Of the two, the one given last counts.
+
 ### Without the overlay
 
 `jabo region --last` captures the region you selected last time again, on the
@@ -68,6 +92,22 @@ monitor or of the one given with `--monitor`:
 
 ```sh
 jabo region --geometry 0,0,1280x720 --monitor DP-1
+```
+
+## Color mode
+
+`jabo color` freezes the screen like region mode does, but leaves it
+undimmed, since it is the colours that matter. A larger magnifier follows
+the pointer and names the colour of the pixel in its middle. A click, or
+`Enter`, takes it; `Esc` or a right click cancels.
+
+The colour is printed on standard output and copied to the clipboard as
+text. No file is written.
+
+```sh
+jabo color                       # #1a2b3c
+jabo color --color-format rgb    # rgb(26, 43, 60)
+jabo color --color-format hsl    # hsl(210, 40%, 17%)
 ```
 
 ## Installing on NixOS
@@ -120,6 +160,7 @@ Command or Script…** and create one entry per mode:
 | `jabo region` | `Print` |
 | `jabo window` | `Meta+Print` |
 | `jabo monitor` | `Shift+Print` |
+| `jabo color` | `Ctrl+Print` |
 
 Spectacle owns the `Print` keys by default. Plasma will offer to reassign them
 when you pick a key that is taken.
@@ -154,10 +195,19 @@ jabo <mode> [options]
       --geometry X,Y,WxH
                        Region mode: capture this rectangle of the monitor
                        (in its own pixels), without asking
+      --aspect W:H     Region mode: keep the rectangle in this shape,
+                       16:9 for instance
+      --size WxH       Region mode: a rectangle of exactly this size, in
+                       the monitor's pixels, that is only put in place
       --font FAMILY    Region mode: font of the overlay (default: sans-serif)
       --hints          Region mode: show the controls at the bottom
       --no-magnifier   Region mode: no close-up next to the pointer
       --no-snap        Region mode: a click does not select a window
+      --color-format FORMAT
+                       Color mode: hex, rgb or hsl (default: hex)
+      --config FILE    Read the defaults from FILE instead of
+                       <config>/jabo/config
+      --no-config      Do not read a configuration file
 ```
 
 Files are named `ss_20261214_1657.png` and are never overwritten; a second
@@ -179,6 +229,9 @@ file=$(jabo region) && some-uploader "$file"
 Exit status is `0` after a capture, `1` on an error and `2` when a region
 selection was cancelled.
 
+The package comes with a man page, `man jabo`, and with completions for
+fish, bash and zsh.
+
 Only one jabo runs at a time. Starting a second one while a capture is still
 in progress prints an error and exits with status `1`.
 
@@ -187,6 +240,35 @@ how it runs from a key, the error is shown as a desktop notification:
 otherwise a failure would look like nothing happened. In a terminal the
 message on standard error is all there is, unless `--notify` is given, which
 also announces every capture that worked.
+
+## Configuration
+
+Options you always want can go into `~/.config/jabo/config` (or wherever
+`XDG_CONFIG_HOME` points), so that the key bindings stay plain `jabo region`.
+Each line is one of the long options above without its dashes. An option
+that takes a value gets it after an equals sign; a switch stands alone, or
+is set to `yes` or `no`. Lines that start with `#` are comments.
+
+```ini
+# Where and how captures are kept
+dir = ~/Pictures/Shots
+format = webp
+quality = 95
+name = shot_%F_%H%M%S
+
+# The region overlay
+hints
+font = Noto Sans
+```
+
+The command line is read after the file and wins over it. A switch the file
+turns on cannot be turned off from the command line, though: for that there
+is `--no-config`, which ignores the file, and `--config FILE`, which reads
+another one.
+
+`file`, `last` and `geometry` describe a single capture and cannot be set in
+the file. A mistake in the file is an error, not something to guess around:
+jabo names the line and takes no screenshot.
 
 ## How it works
 
@@ -235,15 +317,16 @@ meson test -C build
 ```
 
 The tests cover what can be checked without a screen: pixel format
-conversion, cropping, the encoders, and the arithmetic that turns KWin's
-window positions into a monitor's pixels.
+conversion, cropping, the encoders, colours as text, the lines of the
+configuration file, and the arithmetic of rectangles: KWin's window
+positions in a monitor's pixels, and a drag that keeps its shape.
 
 The build also produces `build/jabo-preview`, which renders the overlay into
 PNG files without touching the screen. It is the quick way to work on the
 look, all of which lives in `src/render.c`:
 
 ```sh
-./build/jabo-preview /tmp/out        # hover.png, select.png, drag.png, snap-hints.png, ...
+./build/jabo-preview /tmp/out        # hover.png, select.png, drag.png, pick.png, ...
 ./build/jabo-preview /tmp/out 2      # the same at 2x scale
 ```
 
@@ -256,10 +339,12 @@ look, all of which lives in `src/render.c`:
 | `src/region.c` | The overlay: Wayland surfaces, pointer and keyboard |
 | `src/render.c` | What the overlay looks like |
 | `src/image.c` | Pixel format conversion, cropping, encoding |
-| `src/geom.c` | Rectangles from text: `--geometry`, and where the windows are |
+| `src/geom.c` | Rectangles: `--geometry`, where the windows are, drags that keep a shape |
+| `src/conf.c` | The lines of the configuration file |
 | `src/notify.c` | The notification |
 | `src/clipboard.c` | The background clipboard owner |
 | `src/shm.c` | Shared-memory buffers for the overlay |
+| `data/` | The desktop file, the man page, the completions |
 | `tools/` | The overlay preview |
 | `tests/` | The tests |
 

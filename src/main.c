@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "clipboard.h"
+#include "conf.h"
 #include "geom.h"
 #include "image.h"
 #include "kwin.h"
@@ -40,6 +41,11 @@ enum {
 	OPT_QUALITY,
 	OPT_NAME,
 	OPT_NOTIFY,
+	OPT_ASPECT,
+	OPT_SIZE,
+	OPT_COLOR_FORMAT,
+	OPT_CONFIG,
+	OPT_NO_CONFIG,
 };
 
 struct config {
@@ -57,6 +63,9 @@ struct config {
 	struct rect geometry;
 	enum image_format format;
 	int quality;
+	int aspect_num, aspect_den;
+	int size_w, size_h;
+	enum color_format color_format;
 };
 
 /* The latest complaint, kept for the notification that reports a failure. */
@@ -80,6 +89,7 @@ static void usage(FILE *out) {
 		"  window    The active window\n"
 		"  monitor   The active monitor (or the one named with --monitor)\n"
 		"  all       Every monitor in one image\n"
+		"  color     Freeze the screen and pick the colour of a pixel\n"
 		"\n"
 		"Options:\n"
 		"  -d, --dir DIR        Save into DIR (default: <Pictures>/Screenshots)\n"
@@ -104,18 +114,33 @@ static void usage(FILE *out) {
 		"      --geometry X,Y,WxH\n"
 		"                       Region mode: capture this rectangle of the monitor\n"
 		"                       (in its own pixels), without asking\n"
+		"      --aspect W:H     Region mode: keep the rectangle in this shape,\n"
+		"                       16:9 for instance\n"
+		"      --size WxH       Region mode: a rectangle of exactly this size, in\n"
+		"                       the monitor's pixels, that is only put in place\n"
 		"      --font FAMILY    Region mode: font of the overlay (default: sans-serif)\n"
 		"      --hints          Region mode: show the controls at the bottom\n"
 		"      --no-magnifier   Region mode: no close-up next to the pointer\n"
 		"      --no-snap        Region mode: a click does not select a window\n"
+		"      --color-format FORMAT\n"
+		"                       Color mode: hex, rgb or hsl (default: hex)\n"
+		"      --config FILE    Read the defaults from FILE instead of\n"
+		"                       <config>/jabo/config\n"
+		"      --no-config      Do not read a configuration file\n"
 		"  -h, --help           Show this help\n"
 		"  -V, --version        Show the version\n"
 		"\n"
 		"In region mode: drag to draw a rectangle, or click a window to select\n"
-		"it, then drag the rectangle or its edges to adjust it. The arrow keys\n"
-		"move it by a pixel and with Ctrl resize it; Shift makes that ten.\n"
-		"Enter, Ctrl+S or a double click captures, Escape or a right click\n"
-		"cancels.\n"
+		"it, then drag the rectangle or its edges to adjust it. Holding Shift\n"
+		"while dragging makes it a square. The arrow keys move it by a pixel\n"
+		"and with Ctrl resize it; Shift makes that ten. Enter, Ctrl+S or a\n"
+		"double click captures, Escape or a right click cancels.\n"
+		"\n"
+		"In color mode a click, or Enter, takes the colour under the pointer.\n"
+		"It is printed and copied to the clipboard as text; no file is written.\n"
+		"\n"
+		"The configuration file sets defaults, one long option to a line and\n"
+		"without the dashes: \"format = webp\", \"hints\", \"no-snap = no\".\n"
 		"\n"
 		"The path of the saved file is printed on standard output.\n"
 		"Only one jabo runs at a time; a second one exits with an error.\n"
@@ -448,126 +473,306 @@ static int lock_instance(void) {
 }
 
 /* ------------------------------------------------------------------------
+ * Options
+ * --------------------------------------------------------------------- */
+
+static const struct option options[] = {
+	{ "dir", required_argument, NULL, 'd' },
+	{ "file", required_argument, NULL, 'f' },
+	{ "no-save", no_argument, NULL, 'n' },
+	{ "no-clipboard", no_argument, NULL, 'c' },
+	{ "monitor", required_argument, NULL, 'm' },
+	{ "pointer", no_argument, NULL, 'p' },
+	{ "wait", required_argument, NULL, 'w' },
+	{ "shadow", no_argument, NULL, OPT_SHADOW },
+	{ "no-decoration", no_argument, NULL, OPT_NO_DECORATION },
+	{ "font", required_argument, NULL, OPT_FONT },
+	{ "hints", no_argument, NULL, OPT_HINTS },
+	{ "no-magnifier", no_argument, NULL, OPT_NO_MAGNIFIER },
+	{ "no-snap", no_argument, NULL, OPT_NO_SNAP },
+	{ "last", no_argument, NULL, OPT_LAST },
+	{ "geometry", required_argument, NULL, OPT_GEOMETRY },
+	{ "format", required_argument, NULL, OPT_FORMAT },
+	{ "quality", required_argument, NULL, OPT_QUALITY },
+	{ "name", required_argument, NULL, OPT_NAME },
+	{ "notify", no_argument, NULL, OPT_NOTIFY },
+	{ "aspect", required_argument, NULL, OPT_ASPECT },
+	{ "size", required_argument, NULL, OPT_SIZE },
+	{ "color-format", required_argument, NULL, OPT_COLOR_FORMAT },
+	{ "config", required_argument, NULL, OPT_CONFIG },
+	{ "no-config", no_argument, NULL, OPT_NO_CONFIG },
+	{ "help", no_argument, NULL, 'h' },
+	{ "version", no_argument, NULL, 'V' },
+	{ 0 },
+};
+
+#define SHORT_OPTIONS "d:f:ncm:pw:hV"
+
+/* Takes one option into the configuration, wherever it was given: `arg` is
+ * its value, or for a switch `on` says which way it goes. A value that will
+ * not do is refused with the reason in `why`. */
+static bool apply(struct config *cfg, int opt, const char *arg, bool on,
+		char *why, size_t len) {
+	char *end = NULL;
+
+	switch (opt) {
+	case 'd':
+		cfg->dir = arg;
+		break;
+	case 'f':
+		cfg->file = arg;
+		break;
+	case 'n':
+		cfg->no_save = on;
+		break;
+	case 'c':
+		cfg->no_clipboard = on;
+		break;
+	case 'm':
+		cfg->monitor = arg;
+		break;
+	case 'p':
+		cfg->cursor = on;
+		break;
+	case 'w':
+		cfg->wait = strtod(arg, &end);
+
+		if (end == arg || *end || !(cfg->wait >= 0 && cfg->wait <= 3600)) {
+			snprintf(why, len, "wait wants a number of seconds, not \"%s\"", arg);
+			return false;
+		}
+
+		break;
+	case OPT_SHADOW:
+		cfg->shadow = on;
+		break;
+	case OPT_NO_DECORATION:
+		cfg->no_decoration = on;
+		break;
+	case OPT_FONT:
+		cfg->font = arg;
+		break;
+	case OPT_HINTS:
+		cfg->hints = on;
+		break;
+	case OPT_NO_MAGNIFIER:
+		cfg->no_magnifier = on;
+		break;
+	case OPT_NO_SNAP:
+		cfg->no_snap = on;
+		break;
+	case OPT_LAST:
+		cfg->last = on;
+		break;
+	case OPT_GEOMETRY:
+		if (!rect_parse(arg, &cfg->geometry)) {
+			snprintf(why, len, "geometry wants X,Y,WxH, not \"%s\"", arg);
+			return false;
+		}
+
+		cfg->have_geometry = true;
+		break;
+	case OPT_FORMAT:
+		if (!image_format_from_name(arg, &cfg->format)) {
+			snprintf(why, len, "format wants png, jpg or webp, not \"%s\"", arg);
+			return false;
+		}
+
+		cfg->have_format = true;
+		break;
+	case OPT_QUALITY: {
+		long quality = strtol(arg, &end, 10);
+
+		if (end == arg || *end || quality < 1 || quality > 100) {
+			snprintf(why, len, "quality wants a number from 1 to 100, not \"%s\"", arg);
+			return false;
+		}
+
+		cfg->quality = (int)quality;
+		break;
+	}
+	case OPT_NAME:
+		cfg->name = arg;
+		break;
+	case OPT_NOTIFY:
+		cfg->notify = on;
+		break;
+	case OPT_ASPECT:
+		if (!aspect_parse(arg, &cfg->aspect_num, &cfg->aspect_den)) {
+			snprintf(why, len, "aspect wants a ratio like 16:9, not \"%s\"", arg);
+			return false;
+		}
+
+		/* A shape and a size cannot both hold: the one given last does. */
+		cfg->size_w = cfg->size_h = 0;
+		break;
+	case OPT_SIZE:
+		if (!size_parse(arg, &cfg->size_w, &cfg->size_h)) {
+			snprintf(why, len, "size wants WxH, not \"%s\"", arg);
+			return false;
+		}
+
+		cfg->aspect_num = cfg->aspect_den = 0;
+		break;
+	case OPT_COLOR_FORMAT:
+		if (!color_format_from_name(arg, &cfg->color_format)) {
+			snprintf(why, len, "color-format wants hex, rgb or hsl, not \"%s\"", arg);
+			return false;
+		}
+
+		break;
+	default:
+		break;
+	}
+
+	return true;
+}
+
+/* ------------------------------------------------------------------------
+ * The configuration file: the same options, as defaults
+ * --------------------------------------------------------------------- */
+
+static char *config_path(void) {
+	const char *config = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+	char *path = NULL;
+
+	if (config && *config) {
+		if (asprintf(&path, "%s/jabo/config", config) < 0) {
+			path = NULL;
+		}
+	}
+	else if (home && *home) {
+		if (asprintf(&path, "%s/.config/jabo/config", home) < 0) {
+			path = NULL;
+		}
+	}
+
+	return path;
+}
+
+/* What only makes sense for one capture, or before the file is read. */
+static bool config_refuses(int opt) {
+	return opt == 'f' || opt == 'h' || opt == 'V' || opt == OPT_LAST ||
+		opt == OPT_GEOMETRY || opt == OPT_CONFIG || opt == OPT_NO_CONFIG;
+}
+
+/* A value from the file, kept for as long as jabo runs. No shell has been
+ * at it, so a folder under the home directory is spelled out here. */
+static char *config_value(int opt, const char *value) {
+	const char *home = getenv("HOME");
+	char *copy = NULL;
+
+	if (opt == 'd' && home && *home && value[0] == '~' && (value[1] == '/' || !value[1])) {
+		return asprintf(&copy, "%s%s", home, value + 1) < 0 ? NULL : copy;
+	}
+
+	return strdup(value);
+}
+
+static bool config_setting(struct config *cfg, const char *name, const char *value,
+		char *why, size_t len) {
+	const struct option *o = options;
+
+	while (o->name && strcmp(o->name, name) != 0) {
+		o++;
+	}
+
+	if (!o->name) {
+		snprintf(why, len, "there is no option called \"%s\"", name);
+		return false;
+	}
+
+	if (config_refuses(o->val)) {
+		snprintf(why, len, "\"%s\" cannot be set here, only on the command line", name);
+		return false;
+	}
+
+	if (o->has_arg == no_argument) {
+		bool on = true;
+
+		if (!conf_bool(value, &on)) {
+			snprintf(why, len, "%s is a switch: yes or no, not \"%s\"", name, value);
+			return false;
+		}
+
+		return apply(cfg, o->val, NULL, on, why, len);
+	}
+
+	if (!value || !*value) {
+		snprintf(why, len, "%s wants a value", name);
+		return false;
+	}
+
+	char *kept = config_value(o->val, value);
+
+	if (!kept) {
+		snprintf(why, len, "out of memory");
+		return false;
+	}
+
+	return apply(cfg, o->val, kept, true, why, len);
+}
+
+/* Reads the defaults. A file that is not there is only a problem when it
+ * was asked for by name. */
+static bool config_load(struct config *cfg, const char *path, bool wanted) {
+	FILE *fp = fopen(path, "r");
+	char line[4096], why[384];
+	bool ok = true;
+
+	if (!fp) {
+		if (wanted || errno != ENOENT) {
+			complain("could not read %s: %s", path, strerror(errno));
+			return false;
+		}
+
+		return true;
+	}
+
+	for (int number = 1; ok && fgets(line, sizeof(line), fp); number++) {
+		char *name = NULL, *value = NULL;
+		enum conf_line kind = conf_split(line, &name, &value);
+
+		if (kind == CONF_BROKEN) {
+			complain("%s, line %d: expected \"name = value\"", path, number);
+			ok = false;
+		}
+		else if (kind == CONF_SETTING && !config_setting(cfg, name, value, why, sizeof(why))) {
+			complain("%s, line %d: %s", path, number, why);
+			ok = false;
+		}
+	}
+
+	fclose(fp);
+	return ok;
+}
+
+/* ------------------------------------------------------------------------
  * Main
  * --------------------------------------------------------------------- */
 
 static bool parse(int argc, char **argv, struct config *cfg, int *status) {
-	static const struct option options[] = {
-		{ "dir", required_argument, NULL, 'd' },
-		{ "file", required_argument, NULL, 'f' },
-		{ "no-save", no_argument, NULL, 'n' },
-		{ "no-clipboard", no_argument, NULL, 'c' },
-		{ "monitor", required_argument, NULL, 'm' },
-		{ "pointer", no_argument, NULL, 'p' },
-		{ "wait", required_argument, NULL, 'w' },
-		{ "shadow", no_argument, NULL, OPT_SHADOW },
-		{ "no-decoration", no_argument, NULL, OPT_NO_DECORATION },
-		{ "font", required_argument, NULL, OPT_FONT },
-		{ "hints", no_argument, NULL, OPT_HINTS },
-		{ "no-magnifier", no_argument, NULL, OPT_NO_MAGNIFIER },
-		{ "no-snap", no_argument, NULL, OPT_NO_SNAP },
-		{ "last", no_argument, NULL, OPT_LAST },
-		{ "geometry", required_argument, NULL, OPT_GEOMETRY },
-		{ "format", required_argument, NULL, OPT_FORMAT },
-		{ "quality", required_argument, NULL, OPT_QUALITY },
-		{ "name", required_argument, NULL, OPT_NAME },
-		{ "notify", no_argument, NULL, OPT_NOTIFY },
-		{ "help", no_argument, NULL, 'h' },
-		{ "version", no_argument, NULL, 'V' },
-		{ 0 },
-	};
-
+	const char *config = NULL;
+	bool no_config = false;
+	char why[384];
 	int opt;
 
-	while ((opt = getopt_long(argc, argv, "d:f:ncm:pw:hV", options, NULL)) != -1) {
+	*status = EXIT_ERROR;
+
+	/* A first pass over the command line, for what has to be known before
+	 * the configuration file is read: which one, and whether this is only
+	 * a call for help, which a broken file should not get in the way of. */
+	opterr = 0;
+
+	while ((opt = getopt_long(argc, argv, SHORT_OPTIONS, options, NULL)) != -1) {
 		switch (opt) {
-		case 'd':
-			cfg->dir = optarg;
+		case OPT_CONFIG:
+			config = optarg;
+			no_config = false;
 			break;
-		case 'f':
-			cfg->file = optarg;
-			break;
-		case 'n':
-			cfg->no_save = true;
-			break;
-		case 'c':
-			cfg->no_clipboard = true;
-			break;
-		case 'm':
-			cfg->monitor = optarg;
-			break;
-		case 'p':
-			cfg->cursor = true;
-			break;
-		case 'w': {
-			char *end = NULL;
-			cfg->wait = strtod(optarg, &end);
-
-			if (end == optarg || *end || cfg->wait < 0 || cfg->wait > 3600) {
-				complain("--wait wants a number of seconds, not \"%s\"", optarg);
-				*status = EXIT_ERROR;
-				return false;
-			}
-
-			break;
-		}
-		case OPT_SHADOW:
-			cfg->shadow = true;
-			break;
-		case OPT_NO_DECORATION:
-			cfg->no_decoration = true;
-			break;
-		case OPT_FONT:
-			cfg->font = optarg;
-			break;
-		case OPT_HINTS:
-			cfg->hints = true;
-			break;
-		case OPT_NO_MAGNIFIER:
-			cfg->no_magnifier = true;
-			break;
-		case OPT_NO_SNAP:
-			cfg->no_snap = true;
-			break;
-		case OPT_LAST:
-			cfg->last = true;
-			break;
-		case OPT_GEOMETRY:
-			if (!rect_parse(optarg, &cfg->geometry)) {
-				complain("--geometry wants X,Y,WxH, not \"%s\"", optarg);
-				*status = EXIT_ERROR;
-				return false;
-			}
-
-			cfg->have_geometry = true;
-			break;
-		case OPT_FORMAT:
-			if (!image_format_from_name(optarg, &cfg->format)) {
-				complain("--format wants png, jpg or webp, not \"%s\"", optarg);
-				*status = EXIT_ERROR;
-				return false;
-			}
-
-			cfg->have_format = true;
-			break;
-		case OPT_QUALITY: {
-			char *end = NULL;
-			long quality = strtol(optarg, &end, 10);
-
-			if (end == optarg || *end || quality < 1 || quality > 100) {
-				complain("--quality wants a number from 1 to 100, not \"%s\"", optarg);
-				*status = EXIT_ERROR;
-				return false;
-			}
-
-			cfg->quality = (int)quality;
-			break;
-		}
-		case OPT_NAME:
-			cfg->name = optarg;
-			break;
-		case OPT_NOTIFY:
-			cfg->notify = true;
+		case OPT_NO_CONFIG:
+			no_config = true;
 			break;
 		case 'h':
 			usage(stdout);
@@ -578,9 +783,38 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 			*status = EXIT_OK;
 			return false;
 		default:
+			break;
+		}
+	}
+
+	if (!no_config) {
+		char *path = config ? strdup(config) : config_path();
+		bool ok = !path || config_load(cfg, path, config != NULL);
+
+		free(path);
+
+		if (!ok) {
+			return false;
+		}
+	}
+
+	/* Whatever format that file asked for, the name given to --file says
+	 * more, unless --format is on the command line too. */
+	cfg->have_format = false;
+
+	/* And now the command line itself, on top of that. */
+	optind = 0;
+	opterr = 1;
+
+	while ((opt = getopt_long(argc, argv, SHORT_OPTIONS, options, NULL)) != -1) {
+		if (opt == '?') {
 			snprintf(complaint, sizeof(complaint), "jabo was started with an option it does not know");
 			fputs("Try 'jabo --help'.\n", stderr);
-			*status = EXIT_ERROR;
+			return false;
+		}
+
+		if (!apply(cfg, opt, optarg, true, why, sizeof(why))) {
+			complain("--%s", why);
 			return false;
 		}
 	}
@@ -588,7 +822,6 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 	if (optind >= argc) {
 		snprintf(complaint, sizeof(complaint), "jabo was started without a mode");
 		usage(stderr);
-		*status = EXIT_ERROR;
 		return false;
 	}
 
@@ -596,16 +829,60 @@ static bool parse(int argc, char **argv, struct config *cfg, int *status) {
 
 	if (optind + 1 < argc) {
 		complain("unexpected argument \"%s\"", argv[optind + 1]);
-		*status = EXIT_ERROR;
 		return false;
 	}
 
-	/* Without --format, the name of the file says what it should be. */
 	if (!cfg->have_format && cfg->file) {
 		image_format_from_path(cfg->file, &cfg->format);
 	}
 
 	return true;
+}
+
+/* Color mode: one pixel off the frozen screen, handed out as text. There is
+ * no file in it, so nothing that is about files applies. */
+static int pick_color(const struct config *cfg, int lock) {
+	struct region_options opt = {
+		.cursor = cfg->cursor,
+		.hints = cfg->hints,
+		.font = cfg->font,
+		.pick = true,
+		.color_format = cfg->color_format,
+	};
+
+	struct region_pick pick = {0};
+	enum region_result r = region_select(&opt, &pick);
+	char text[32];
+
+	kwin_close();
+	free(pick.output);
+
+	if (r != REGION_OK || !pick.image) {
+		image_free(pick.image);
+		return r == REGION_CANCELLED ? EXIT_CANCELLED : EXIT_ERROR;
+	}
+
+	color_text(pick.image->px[0], cfg->color_format, text, sizeof(text));
+	image_free(pick.image);
+
+	puts(text);
+	fflush(stdout);
+
+	/* As after a capture: the clipboard's keeper must not take the lock
+	 * along with it. */
+	if (lock >= 0) {
+		close(lock);
+	}
+
+	if (!cfg->no_clipboard && !clipboard_offer_text(text)) {
+		return EXIT_ERROR;
+	}
+
+	if (cfg->notify) {
+		notify_send("Colour picked", text, NULL);
+	}
+
+	return EXIT_OK;
 }
 
 /* Everything but the reporting of how it went. `busy` is set when the
@@ -618,9 +895,10 @@ static int run(const struct config *cfg_in, bool *busy) {
 	bool is_window = strcmp(cfg.mode, "window") == 0;
 	bool is_monitor = strcmp(cfg.mode, "monitor") == 0;
 	bool is_all = strcmp(cfg.mode, "all") == 0;
+	bool is_color = strcmp(cfg.mode, "color") == 0 || strcmp(cfg.mode, "colour") == 0;
 
-	if (!is_region && !is_window && !is_monitor && !is_all) {
-		complain("unknown mode \"%s\" (expected region, window, monitor or all)", cfg.mode);
+	if (!is_region && !is_window && !is_monitor && !is_all && !is_color) {
+		complain("unknown mode \"%s\" (expected region, window, monitor, all or color)", cfg.mode);
 		return EXIT_ERROR;
 	}
 
@@ -653,6 +931,10 @@ static int run(const struct config *cfg_in, bool *busy) {
 
 	struct image *img = NULL;
 
+	if (is_color) {
+		return pick_color(&cfg, lock);
+	}
+
 	if (is_region && cfg.last) {
 		char *output = NULL;
 		struct rect r;
@@ -675,6 +957,10 @@ static int run(const struct config *cfg_in, bool *busy) {
 			.magnifier = !cfg.no_magnifier,
 			.snap = !cfg.no_snap,
 			.font = cfg.font,
+			.aspect_num = cfg.aspect_num,
+			.aspect_den = cfg.aspect_den,
+			.fixed_w = cfg.size_w,
+			.fixed_h = cfg.size_h,
 		};
 
 		struct region_pick pick = {0};
@@ -775,7 +1061,9 @@ int main(int argc, char **argv) {
 	 * would look like nothing happened at all. Not for a second jabo that
 	 * found the first one still at work, which is there to be seen. */
 	if (status == EXIT_ERROR && !busy && (cfg.notify || !isatty(STDERR_FILENO))) {
-		notify_send("Screenshot failed",
+		bool color = cfg.mode && (strcmp(cfg.mode, "color") == 0 || strcmp(cfg.mode, "colour") == 0);
+
+		notify_send(color ? "No colour picked" : "Screenshot failed",
 			*complaint ? complaint : "Run jabo from a terminal to see why.", NULL);
 	}
 

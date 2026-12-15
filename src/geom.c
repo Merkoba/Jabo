@@ -21,6 +21,107 @@ bool rect_parse(const char *text, struct rect *out) {
 	return true;
 }
 
+bool size_parse(const char *text, int *w, int *h) {
+	int a, b, end = 0;
+
+	if (sscanf(text, "%dx%d%n", &a, &b, &end) != 2 || text[end] || a < 1 || b < 1) {
+		return false;
+	}
+
+	*w = a;
+	*h = b;
+	return true;
+}
+
+bool aspect_parse(const char *text, int *num, int *den) {
+	int a, b, end = 0;
+
+	if (sscanf(text, "%d%*1[:x/]%d%n", &a, &b, &end) != 2 || text[end]) {
+		return false;
+	}
+
+	if (a < 1 || b < 1 || a > 10000 || b > 10000) {
+		return false;
+	}
+
+	*num = a;
+	*den = b;
+	return true;
+}
+
+/* n * a / b, rounded, and never less than one. */
+static int scaled(int n, int a, int b) {
+	long v = ((long)n * a + b / 2) / b;
+	return v < 1 ? 1 : (int)v;
+}
+
+/* One axis of a drag: `len` pixels from the anchor towards the corner. */
+static int span_start(int anchor, int corner, int len) {
+	return corner < anchor ? anchor - len + 1 : anchor;
+}
+
+struct rect rect_drag(int ax, int ay, int cx, int cy, bool follow_x, bool follow_y,
+		int num, int den, int width, int height) {
+	int dw = abs(cx - ax) + 1, dh = abs(cy - ay) + 1;
+	int x0 = ax < cx ? ax : cx, y0 = ay < cy ? ay : cy;
+
+	if (num < 1 || den < 1 || (!follow_x && !follow_y)) {
+		return (struct rect){ x0, y0, dw, dh };
+	}
+
+	if (follow_x && follow_y) {
+		/* A corner: the axis that was pulled further decides, and the
+		 * other one follows it, as far as the monitor has room. */
+		int max_w = cx < ax ? ax + 1 : width - ax;
+		int max_h = cy < ay ? ay + 1 : height - ay;
+
+		if ((long)dw * den >= (long)dh * num) {
+			dh = scaled(dw, den, num);
+		}
+		else {
+			dw = scaled(dh, num, den);
+		}
+
+		if (dw > max_w) {
+			dw = max_w;
+			dh = scaled(dw, den, num);
+		}
+
+		if (dh > max_h) {
+			dh = max_h;
+			dw = scaled(dh, num, den);
+			dw = dw > max_w ? max_w : dw;
+		}
+
+		return (struct rect){ span_start(ax, cx, dw), span_start(ay, cy, dh), dw, dh };
+	}
+
+	/* An edge: the other axis grows and shrinks around its middle. */
+	if (follow_x) {
+		dh = scaled(dw, den, num);
+
+		if (dh > height) {
+			dh = height;
+			dw = scaled(dh, num, den);
+		}
+
+		return (struct rect){
+			span_start(ax, cx, dw), clampi((ay + cy + 1 - dh) / 2, 0, height - dh), dw, dh,
+		};
+	}
+
+	dw = scaled(dh, num, den);
+
+	if (dw > width) {
+		dw = width;
+		dh = scaled(dw, den, num);
+	}
+
+	return (struct rect){
+		clampi((ax + cx + 1 - dw) / 2, 0, width - dw), span_start(ay, cy, dh), dw, dh,
+	};
+}
+
 /* One line of a report: a letter, four numbers and, for a monitor, its name.
  * Returns the letter, or 0 for a line that is not one. */
 static char report_line(const char *line, size_t len, double v[4], char *name, size_t name_size) {

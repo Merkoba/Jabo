@@ -230,6 +230,43 @@ int main(int argc, char **argv) {
 	failed |= shoot(argv[1], "detail-corner", shot, backdrop, &s, &corner);
 	failed |= shoot(argv[1], "detail-label", shot, backdrop, &s, &label);
 
+	/* A rectangle of a set size: following the pointer, then put down. */
+	s = base;
+	s.fixed = true;
+	s.hints = true;
+	s.hover = true;
+	s.selecting = true;
+	s.sel = (struct rect){ (int)(0.20 * w), (int)(0.20 * h), (int)(0.5 * w), (int)(0.5 * h) };
+	failed |= shoot(argv[1], "fixed-hover", shot, backdrop, &s, NULL);
+	s.hover = false;
+	failed |= shoot(argv[1], "fixed", shot, backdrop, &s, NULL);
+
+	/* Picking a colour: on the screen as it is, not on the dimmed one. */
+	char colour[32];
+
+	s = base;
+	s.pick = true;
+	s.hints = true;
+	s.hover = true;
+	s.hover_x = 0.30 * w;
+	s.hover_y = 0.30 * h;
+	s.loupe = true;
+	s.loupe_x = (int)s.hover_x;
+	s.loupe_y = (int)s.hover_y;
+	s.loupe_dx = s.loupe_dy = 1;
+	s.pick_pixel = shot->px[(size_t)s.loupe_y * w + s.loupe_x];
+	color_text(s.pick_pixel, COLOR_HEX, colour, sizeof(colour));
+	s.pick_text = colour;
+	failed |= shoot(argv[1], "pick", shot, shot->px, &s, NULL);
+
+	/* In the bottom right corner, where the magnifier and its plaque have
+	 * to go to the other side of the pointer. */
+	s.loupe_x = w - 20;
+	s.loupe_y = h - 20;
+	s.pick_pixel = shot->px[(size_t)s.loupe_y * w + s.loupe_x];
+	color_text(s.pick_pixel, COLOR_RGB, colour, sizeof(colour));
+	failed |= shoot(argv[1], "pick-corner", shot, shot->px, &s, NULL);
+
 	cairo_surface_destroy(bright);
 	free(backdrop);
 	image_free(shot);

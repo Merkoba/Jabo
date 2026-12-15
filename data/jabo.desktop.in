@@ -10,7 +10,7 @@ StartupNotify=false
 Categories=Utility;Graphics;
 Keywords=screenshot;capture;snip;
 X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
-Actions=region;window;monitor;all;
+Actions=region;window;monitor;all;color;
 
 [Desktop Action region]
 Name=Capture a Region
@@ -27,3 +27,7 @@ Exec=@BINDIR@/jabo monitor
 [Desktop Action all]
 Name=Capture Every Monitor
 Exec=@BINDIR@/jabo all
+
+[Desktop Action color]
+Name=Pick a Colour
+Exec=@BINDIR@/jabo color

@@ -543,3 +543,60 @@ bool image_encode(const struct image *img, enum image_format format, int quality
 		return image_encode_png(img, out, out_len);
 	}
 }
+
+/* ------------------------------------------------------------------------
+ * Colours as text
+ * --------------------------------------------------------------------- */
+
+bool color_format_from_name(const char *name, enum color_format *out) {
+	if (strcasecmp(name, "hex") == 0) {
+		*out = COLOR_HEX;
+	}
+	else if (strcasecmp(name, "rgb") == 0) {
+		*out = COLOR_RGB;
+	}
+	else if (strcasecmp(name, "hsl") == 0) {
+		*out = COLOR_HSL;
+	}
+	else {
+		return false;
+	}
+
+	return true;
+}
+
+void color_text(uint32_t pixel, enum color_format format, char *out, size_t len) {
+	int r = (pixel >> 16) & 0xff, g = (pixel >> 8) & 0xff, b = pixel & 0xff;
+
+	if (format == COLOR_RGB) {
+		snprintf(out, len, "rgb(%d, %d, %d)", r, g, b);
+		return;
+	}
+
+	if (format != COLOR_HSL) {
+		snprintf(out, len, "#%02x%02x%02x", r, g, b);
+		return;
+	}
+
+	int max = r > g ? (r > b ? r : b) : (g > b ? g : b);
+	int min = r < g ? (r < b ? r : b) : (g < b ? g : b);
+	int span = max - min, sum = max + min;
+	double hue = 0.0, sat = 0.0;
+
+	if (span > 0) {
+		sat = (double)span / (sum > 255 ? 510 - sum : sum);
+
+		if (max == r) {
+			hue = (double)(g - b) / span + (g < b ? 6.0 : 0.0);
+		}
+		else if (max == g) {
+			hue = (double)(b - r) / span + 2.0;
+		}
+		else {
+			hue = (double)(r - g) / span + 4.0;
+		}
+	}
+
+	snprintf(out, len, "hsl(%d, %d%%, %d%%)", (int)(hue * 60.0 + 0.5) % 360,
+		(int)(sat * 100.0 + 0.5), (int)(sum / 510.0 * 100.0 + 0.5));
+}

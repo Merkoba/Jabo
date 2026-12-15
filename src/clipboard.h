@@ -10,4 +10,7 @@
  * clipboard is actually set. */
 bool clipboard_offer_png(const uint8_t *png, size_t len);
 
+/* The same for a piece of text. */
+bool clipboard_offer_text(const char *text);
+
 #endif

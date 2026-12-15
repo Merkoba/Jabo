@@ -37,6 +37,23 @@ static const struct hint selection_hints[] = {
 	{ "Esc", "to cancel" },
 };
 
+static const struct hint fixed_hover_hints[] = {
+	{ "Click", "to place" },
+	{ "Esc", "to cancel" },
+};
+
+static const struct hint fixed_hints[] = {
+	{ "Drag", "to move" },
+	{ "Arrows", "to move" },
+	{ "Enter", "to capture" },
+	{ "Esc", "to cancel" },
+};
+
+static const struct hint pick_hints[] = {
+	{ "Click", "to pick a colour" },
+	{ "Esc", "to cancel" },
+};
+
 #define HINTS_MAX 6
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
@@ -154,6 +171,7 @@ static double text_width(cairo_t *cr, const char *text) {
 struct plaque {
 	double x, y, w, h;
 	double size, gap, space, pad;
+	double lead; /* room kept free before the text, for the caller to fill */
 	double keys[HINTS_MAX], labels[HINTS_MAX];
 	int count;
 };
@@ -208,7 +226,7 @@ static void plaque_draw(cairo_t *cr, const struct render_state *s,
 	cairo_set_source_rgba(cr, INK, 0.86);
 	cairo_fill(cr);
 
-	double x = p->x + p->pad;
+	double x = p->x + p->pad + p->lead;
 	double baseline = p->y + p->h * 0.5 + p->size * 0.36;
 
 	for (int i = 0; i < p->count; i++) {
@@ -241,7 +259,19 @@ static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s,
 		const struct hint **hints) {
 	int count;
 
-	if (s->selecting) {
+	if (s->pick) {
+		*hints = pick_hints;
+		count = COUNT(pick_hints);
+	}
+	else if (s->fixed && s->hover) {
+		*hints = fixed_hover_hints;
+		count = COUNT(fixed_hover_hints);
+	}
+	else if (s->fixed) {
+		*hints = fixed_hints;
+		count = COUNT(fixed_hints);
+	}
+	else if (s->selecting) {
 		*hints = selection_hints;
 		count = COUNT(selection_hints);
 	}
@@ -298,6 +328,11 @@ static void snap_bounds(const struct render_state *s, struct rectlist *out) {
 /* How many screen pixels it shows across; odd, so that one is the middle. */
 #define LOUPE_PIXELS 15
 
+/* The size of the text that names a colour, and how far under the magnifier
+ * its plaque hangs, both in logical pixels. */
+#define PICK_TEXT 12.0
+#define PICK_GAP 8.0
+
 struct loupe {
 	double x, y, size, cell;
 };
@@ -306,9 +341,13 @@ static struct loupe loupe_place(const struct render_state *s) {
 	double u = s->scale;
 	struct loupe l;
 
-	l.cell = floor(6.0 * u + 0.5);
+	l.cell = floor((s->pick ? 8.0 : 6.0) * u + 0.5);
 	l.cell = l.cell < 2.0 ? 2.0 : l.cell;
 	l.size = l.cell * LOUPE_PIXELS;
+
+	/* With a colour to name there is a plaque underneath, which has to
+	 * stay on the screen as well. */
+	double below = s->pick ? floor(PICK_GAP * u) + floor(PICK_TEXT * u * 2.2) : 0.0;
 
 	/* Off to one side of the pixel it shows, and to the other side instead
 	 * where the screen ends. */
@@ -316,7 +355,7 @@ static struct loupe loupe_place(const struct render_state *s) {
 	double cx = s->loupe_x + 0.5, cy = s->loupe_y + 0.5;
 
 	l.x = s->loupe_dx < 0 ? cx - away - l.size : cx + away;
-	l.y = s->loupe_dy < 0 ? cy - away - l.size : cy + away;
+	l.y = s->loupe_dy < 0 ? cy - away - l.size - below : cy + away;
 
 	if (l.x + l.size > s->width - edge) {
 		l.x = cx - away - l.size;
@@ -325,8 +364,8 @@ static struct loupe loupe_place(const struct render_state *s) {
 		l.x = cx + away;
 	}
 
-	if (l.y + l.size > s->height - edge) {
-		l.y = cy - away - l.size;
+	if (l.y + l.size + below > s->height - edge) {
+		l.y = cy - away - l.size - below;
 	}
 	else if (l.y < edge) {
 		l.y = cy + away;
@@ -335,6 +374,51 @@ static struct loupe loupe_place(const struct render_state *s) {
 	l.x = floor(l.x);
 	l.y = floor(l.y);
 	return l;
+}
+
+/* The plaque under the magnifier that names the colour, with room at its
+ * start for a patch of it. */
+static struct plaque pick_plaque(cairo_t *cr, const struct render_state *s,
+		const struct loupe *l, const struct hint *label) {
+	struct plaque p = plaque_measure(cr, s, label, 1, PICK_TEXT);
+	double u = s->scale, max_x;
+
+	p.lead = floor(p.size * 1.15) + 0.6 * p.size;
+	p.w += ceil(p.lead);
+	p.x = l->x + (l->size - p.w) * 0.5;
+	p.y = l->y + l->size + floor(PICK_GAP * u);
+	max_x = s->width - p.w - 6.0 * u;
+
+	if (p.x > max_x) {
+		p.x = max_x;
+	}
+
+	if (p.x < 6.0 * u) {
+		p.x = 6.0 * u;
+	}
+
+	p.x = floor(p.x);
+	return p;
+}
+
+static void pick_draw(cairo_t *cr, const struct render_state *s, const struct loupe *l) {
+	struct hint label = { s->pick_text ? s->pick_text : "", NULL };
+	struct plaque p = pick_plaque(cr, s, l, &label);
+	double lw = line_width(s), side = floor(p.size * 1.15);
+	double x = p.x + p.pad, y = floor(p.y + (p.h - side) * 0.5);
+
+	plaque_draw(cr, s, &p, &label);
+
+	cairo_rectangle(cr, x, y, side, side);
+	cairo_set_source_rgb(cr, ((s->pick_pixel >> 16) & 0xff) / 255.0,
+		((s->pick_pixel >> 8) & 0xff) / 255.0, (s->pick_pixel & 0xff) / 255.0);
+	cairo_fill(cr);
+
+	/* A rim, or a dark colour would vanish into the plaque. */
+	cairo_set_line_width(cr, lw);
+	cairo_rectangle(cr, x - lw * 0.5, y - lw * 0.5, side + lw, side + lw);
+	cairo_set_source_rgba(cr, PAPER, 0.55);
+	cairo_stroke(cr);
 }
 
 static void loupe_draw(cairo_t *cr, const struct render_state *s) {
@@ -373,24 +457,46 @@ static void loupe_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_rectangle(cr, l.x - lw * 0.5, l.y - lw * 0.5, l.size + lw, l.size + lw);
 	cairo_set_source_rgba(cr, BONE, 0.75);
 	cairo_stroke(cr);
+
+	if (s->pick) {
+		pick_draw(cr, s, &l);
+	}
 }
 
-static void loupe_bounds(const struct render_state *s, struct rectlist *out) {
+static void loupe_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {
 	struct loupe l = loupe_place(s);
 	double m = 2.0 * line_width(s) + 1.0;
 
 	add_rect(out, s, l.x - m, l.y - m, l.size + 2.0 * m, l.size + 2.0 * m);
+
+	if (s->pick) {
+		struct hint label = { s->pick_text ? s->pick_text : "", NULL };
+		struct plaque p = pick_plaque(cr, s, &l, &label);
+		plaque_bounds(out, s, &p);
+	}
 }
 
 /* ------------------------------------------------------------------------
- * Hover: the reticle and its guides
+ * Hover: the guides that meet at the pointer
  * --------------------------------------------------------------------- */
 
 static void hover_draw(cairo_t *cr, const struct render_state *s) {
 	double u = s->scale, lw = line_width(s);
 	double off = fmod(lw, 2.0) > 0.5 ? 0.5 : 0.0;
 	double x = floor(s->hover_x) + off, y = floor(s->hover_y) + off;
-	double gap = 17.0 * u, r = 10.0 * u;
+	double gap = 17.0 * u;
+
+	/* Nothing is laid over the colours when one of them is being picked:
+	 * the pointer and the magnifier do the aiming. */
+	if (s->pick) {
+		if (s->hints) {
+			const struct hint *hints;
+			struct plaque p = hint_plaque(cr, s, &hints);
+			plaque_draw(cr, s, &p, hints);
+		}
+
+		return;
+	}
 
 	cairo_set_line_width(cr, lw);
 	cairo_set_source_rgba(cr, BONE, 0.30);
@@ -404,14 +510,6 @@ static void hover_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_line_to(cr, x, s->height);
 	cairo_stroke(cr);
 
-	lozenge(cr, x, y, r, r);
-	cairo_set_source_rgba(cr, INK, 0.6);
-	cairo_set_line_width(cr, 3.0 * lw);
-	cairo_stroke_preserve(cr);
-	cairo_set_source_rgba(cr, BONE, 0.9);
-	cairo_set_line_width(cr, lw);
-	cairo_stroke(cr);
-
 	if (s->hints) {
 		const struct hint *hints;
 		struct plaque p = hint_plaque(cr, s, &hints);
@@ -420,12 +518,13 @@ static void hover_draw(cairo_t *cr, const struct render_state *s) {
 }
 
 static void hover_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {
-	double lw = line_width(s), m = 24.0 * s->scale + 4.0;
+	double lw = line_width(s);
 	double x = floor(s->hover_x), y = floor(s->hover_y);
 
-	add_rect(out, s, 0, y - lw - 1, s->width, 2 * lw + 3);
-	add_rect(out, s, x - lw - 1, 0, 2 * lw + 3, s->height);
-	add_rect(out, s, x - m, y - m, 2 * m, 2 * m);
+	if (!s->pick) {
+		add_rect(out, s, 0, y - lw - 1, s->width, 2 * lw + 3);
+		add_rect(out, s, x - lw - 1, 0, 2 * lw + 3, s->height);
+	}
 
 	if (s->hints) {
 		const struct hint *hints;
@@ -529,7 +628,12 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 	cairo_stroke(cr);
 
 	/* Handles: a stud on every corner, and at the middle of every edge that
-	 * is long enough to carry one more. */
+	 * is long enough to carry one more. None on a rectangle whose size is
+	 * set: there is nothing to pull. */
+	if (s->fixed) {
+		w = h = 0.0;
+	}
+
 	if (w >= 24.0 * u && h >= 24.0 * u) {
 		stud(cr, s, g0x, g0y);
 		stud(cr, s, g1x, g0y);
@@ -593,7 +697,7 @@ void render_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *o
 	}
 
 	if (s->loupe) {
-		loupe_bounds(s, out);
+		loupe_bounds(cr, s, out);
 	}
 }
 

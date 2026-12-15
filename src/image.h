@@ -41,4 +41,17 @@ const char *image_format_extension(enum image_format format);
 bool image_encode(const struct image *img, enum image_format format, int quality,
 	uint8_t **out, size_t *out_len);
 
+/* How the colour of a pixel is written out. */
+enum color_format {
+	COLOR_HEX, /* #1a2b3c */
+	COLOR_RGB, /* rgb(26, 43, 60) */
+	COLOR_HSL, /* hsl(210, 40%, 17%) */
+};
+
+/* "hex", "rgb" or "hsl", in any case. */
+bool color_format_from_name(const char *name, enum color_format *out);
+
+/* Writes the colour of an opaque pixel as text. 32 bytes are enough. */
+void color_text(uint32_t pixel, enum color_format format, char *out, size_t len);
+
 #endif
