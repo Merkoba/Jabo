@@ -75,8 +75,8 @@ static void usage(FILE *out) {
 		"  -V, --version        Show the version\n"
 		"\n"
 		"In region mode: drag to draw a rectangle, then drag it or its edges to\n"
-		"adjust it. Enter or a double click on it captures, Escape or a right\n"
-		"click cancels.\n"
+		"adjust it. Enter, Ctrl+S or a double click on it captures, Escape or a\n"
+		"right click cancels.\n"
 		"\n"
 		"The path of the saved file is printed on standard output.\n"
 		"Exit status: 0 captured, 1 error, 2 cancelled.\n",

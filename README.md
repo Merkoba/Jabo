@@ -31,7 +31,7 @@ confirm it.
 | Hold `Space` while drawing | Move the rectangle instead of sizing it |
 | Drag inside the rectangle | Move it |
 | Drag an edge or a corner | Resize it |
-| `Enter`, or double click on the rectangle | Take the screenshot |
+| `Enter`, `Ctrl+S`, or double click on the rectangle | Take the screenshot |
 | `Esc` or right click | Cancel |
 
 The pointer changes shape to show what a drag would do. `--hints` adds a

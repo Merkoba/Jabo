@@ -76,6 +76,7 @@ struct seat {
 	struct wp_cursor_shape_device_v1 *shape;
 	uint32_t enter_serial;
 	uint32_t cursor; /* the shape last asked for, 0 for none */
+	bool ctrl_left, ctrl_right;
 };
 
 struct region {
@@ -812,7 +813,7 @@ static const struct wl_pointer_listener pointer_listener = {
 };
 
 /* ------------------------------------------------------------------------
- * Keyboard: raw key codes are enough for Escape, Enter and Space
+ * Keyboard: raw key codes are enough for Escape, Enter, Space and Ctrl+S
  * --------------------------------------------------------------------- */
 
 static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
@@ -823,7 +824,20 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
 
 static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
 		struct wl_surface *surface, struct wl_array *keys) {
-	(void)data, (void)keyboard, (void)serial, (void)surface, (void)keys;
+	struct seat *seat = data;
+	uint32_t *key;
+	(void)keyboard, (void)serial, (void)surface;
+
+	/* Control may already be down when the overlay takes the keyboard. */
+	seat->ctrl_left = seat->ctrl_right = false;
+	wl_array_for_each(key, keys) {
+		if (*key == KEY_LEFTCTRL) {
+			seat->ctrl_left = true;
+		}
+		else if (*key == KEY_RIGHTCTRL) {
+			seat->ctrl_right = true;
+		}
+	}
 }
 
 static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -832,6 +846,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
 	(void)keyboard, (void)serial, (void)surface;
 
 	seat->rg->space = false;
+	seat->ctrl_left = seat->ctrl_right = false;
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -844,7 +859,14 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 	if (key == KEY_ESC && pressed) {
 		rg->cancelled = rg->done = true;
 	}
-	else if ((key == KEY_ENTER || key == KEY_KPENTER) && pressed) {
+	else if (key == KEY_LEFTCTRL) {
+		seat->ctrl_left = pressed;
+	}
+	else if (key == KEY_RIGHTCTRL) {
+		seat->ctrl_right = pressed;
+	}
+	else if ((key == KEY_ENTER || key == KEY_KPENTER
+			|| (key == KEY_S && (seat->ctrl_left || seat->ctrl_right))) && pressed) {
 		/* Confirms whatever is selected, also in the middle of a drag. */
 		if (rg->have) {
 			rg->done = true;

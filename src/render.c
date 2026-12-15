@@ -22,7 +22,7 @@ static const char *const hover_hints[] = {
 
 static const char *const selection_hints[] = {
 	"DRAG TO ADJUST",
-	"ENTER OR DOUBLE CLICK TO CAPTURE",
+	"ENTER, CTRL+S OR DOUBLE CLICK TO CAPTURE",
 	"ESC TO CANCEL",
 };
 
@@ -72,9 +72,9 @@ void render_backdrop(const struct image *shot, uint32_t *dst) {
 
 			/* ...then sink it into a cold dark, a touch violet. */
 			uint32_t v = ((uint32_t)vx[x] * vy[y]) >> 8;
-			r = (r * 100 * v) >> 16;
-			g = (g * 94 * v) >> 16;
-			b = (b * 116 * v) >> 16;
+			r = (r * 156 * v) >> 16;
+			g = (g * 150 * v) >> 16;
+			b = (b * 172 * v) >> 16;
 
 			out[x] = 0xff000000u | (r << 16) | (g << 8) | b;
 		}
