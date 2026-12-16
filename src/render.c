@@ -561,25 +561,48 @@ static struct plaque size_plaque(cairo_t *cr, const struct render_state *s, char
 	struct plaque p = plaque_measure(cr, s, &label, 1, 12.0);
 	double u = s->scale, room = 13.0 * u;
 
-	p.x = floor(s->sel.x + (s->sel.w - p.w) * 0.5);
-	p.y = s->sel.y + s->sel.h + room;
+	double edge = 6.0 * u, side = 8.0 * u;
+	double below = s->sel.y + s->sel.h + room, above = s->sel.y - room - p.h;
+	double right = s->sel.x + s->sel.w + room, left = s->sel.x - room - p.w;
+	double low = s->sel.y + s->sel.h - room - p.h;
 
-	if (p.y + p.h > s->height - 6.0 * u) {
-		p.y = s->sel.y - room - p.h;
+	p.x = s->sel.x + (s->sel.w - p.w) * 0.5;
+
+	/* Under the selection if there is room, else over it, else beside it
+	 * near its foot, and only inside it when it leaves nowhere else. */
+	if (below + p.h <= s->height - edge) {
+		p.y = below;
+	}
+	else if (above >= edge) {
+		p.y = above;
+	}
+	else {
+		p.y = low;
+
+		if (right + p.w <= s->width - side) {
+			p.x = right;
+		}
+		else if (left >= side) {
+			p.x = left;
+		}
 	}
 
-	if (p.y < 6.0 * u) {
-		p.y = s->sel.y + s->sel.h - room - p.h;
+	if (p.y > s->height - edge - p.h) {
+		p.y = s->height - edge - p.h;
 	}
 
-	double max_x = s->width - p.w - 8.0 * u;
+	if (p.y < edge) {
+		p.y = edge;
+	}
+
+	double max_x = s->width - p.w - side;
 
 	if (p.x > max_x) {
 		p.x = max_x;
 	}
 
-	if (p.x < 8.0 * u) {
-		p.x = 8.0 * u;
+	if (p.x < side) {
+		p.x = side;
 	}
 
 	p.x = floor(p.x);
@@ -719,8 +742,27 @@ static bool overlaps(double ax, double ay, double aw, double ah, const struct pl
 		ay < p->y + p->h + m && p->y < ay + ah + m;
 }
 
+/* Puts the toolbar at a spot if it is on the screen there and clear of
+ * where the size is written. */
+static bool toolbar_try(const struct render_state *s, struct toolbar *t,
+		const struct plaque *size, double x, double y) {
+	double edge = 6.0 * s->scale;
+
+	x = floor(x);
+	y = floor(y);
+
+	if (x < edge || y < edge || x + t->w > s->width - edge ||
+			y + t->h > s->height - edge || overlaps(x, y, t->w, t->h, size)) {
+		return false;
+	}
+
+	t->x = x;
+	t->y = y;
+	return true;
+}
+
 static struct toolbar toolbar_place(cairo_t *cr, const struct render_state *s) {
-	double u = s->scale, room = 13.0 * u, edge = 6.0 * u;
+	double u = s->scale, room = 13.0 * u, edge = 6.0 * u, stack = 7.0 * u;
 	struct toolbar t = {
 		.pad = floor(4.0 * u),
 		.cell = floor(30.0 * u),
@@ -730,38 +772,50 @@ static struct toolbar toolbar_place(cairo_t *cr, const struct render_state *s) {
 
 	t.w = 2.0 * t.pad + ANNOT_KINDS * t.cell + t.sep + ANNOT_PALETTE * t.dot;
 	t.h = t.cell + 2.0 * t.pad;
-	t.x = s->sel.x + (s->sel.w - t.w) * 0.5;
 
-	if (t.x > s->width - t.w - 8.0 * u) {
-		t.x = s->width - t.w - 8.0 * u;
+	double cx = s->sel.x + (s->sel.w - t.w) * 0.5;
+
+	if (cx > s->width - t.w - 8.0 * u) {
+		cx = s->width - t.w - 8.0 * u;
 	}
 
-	if (t.x < 8.0 * u) {
-		t.x = 8.0 * u;
+	if (cx < 8.0 * u) {
+		cx = 8.0 * u;
 	}
 
-	t.x = floor(t.x);
-
-	/* Above the selection if there is room, else below it, else inside it
-	 * along the top, and never where the size is written. */
 	char text[64];
 	struct plaque size = size_plaque(cr, s, text, sizeof(text));
-	double above = floor(s->sel.y - room - t.h);
-	double below = floor(s->sel.y + s->sel.h + room);
-	double inside = floor(s->sel.y + room);
+	double top = s->sel.y, bottom = s->sel.y + s->sel.h;
 
-	if (above >= edge && !overlaps(t.x, above, t.w, t.h, &size)) {
-		t.y = above;
+	/* Beside the selection, level with its top as far as the screen lets it. */
+	double sy = top;
+
+	if (sy > s->height - edge - t.h) {
+		sy = s->height - edge - t.h;
 	}
-	else if (below + t.h <= s->height - edge && !overlaps(t.x, below, t.w, t.h, &size)) {
-		t.y = below;
+
+	if (sy < edge) {
+		sy = edge;
 	}
-	else if (!overlaps(t.x, inside, t.w, t.h, &size)) {
-		t.y = inside;
+
+	/* Anywhere around the selection before anywhere on it: above, below,
+	 * stacked beyond the size where that is in the way, then to a side. */
+	if (toolbar_try(s, &t, &size, cx, top - room - t.h) ||
+			toolbar_try(s, &t, &size, cx, bottom + room) ||
+			(size.y >= bottom &&
+				toolbar_try(s, &t, &size, cx, size.y + size.h + stack)) ||
+			(size.y + size.h <= top &&
+				toolbar_try(s, &t, &size, cx, size.y - stack - t.h)) ||
+			toolbar_try(s, &t, &size, s->sel.x + s->sel.w + room, sy) ||
+			toolbar_try(s, &t, &size, s->sel.x - room - t.w, sy)) {
+		return t;
 	}
-	else {
-		t.y = floor(size.y - room - t.h);
-	}
+
+	/* Nowhere is left but the selection itself: along its top. */
+	double inside = floor(top + room);
+
+	t.x = floor(cx);
+	t.y = overlaps(t.x, inside, t.w, t.h, &size) ? floor(size.y - room - t.h) : inside;
 
 	if (t.y < edge) {
 		t.y = floor(edge);

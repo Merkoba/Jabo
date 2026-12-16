@@ -280,6 +280,27 @@ int main(int argc, char **argv) {
 	/* The whole screen selected: the toolbar has to come inside. */
 	s.sel = (struct rect){ 0, 0, w, h };
 	failed |= shoot(argv[1], "annotate-full", shot, backdrop, &s, NULL);
+
+	/* Small selections in the corners and along the edges: the size and the
+	 * toolbar have to stay off them. */
+	int cw = (int)(90 * scale), ch = (int)(60 * scale);
+
+	s.sel = (struct rect){ 0, 0, cw, ch };
+	failed |= shoot(argv[1], "corner-top-left", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ w - cw, 0, cw, ch };
+	failed |= shoot(argv[1], "corner-top-right", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ 0, h - ch, cw, ch };
+	failed |= shoot(argv[1], "corner-bottom-left", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ w - cw, h - ch, cw, ch };
+	failed |= shoot(argv[1], "corner-bottom-right", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ 0, 0, cw, h };
+	failed |= shoot(argv[1], "edge-left", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ w - cw, 0, cw, h };
+	failed |= shoot(argv[1], "edge-right", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ 0, 0, w, ch };
+	failed |= shoot(argv[1], "edge-top", shot, backdrop, &s, NULL);
+	s.sel = (struct rect){ 0, h - ch, w, ch };
+	failed |= shoot(argv[1], "edge-bottom", shot, backdrop, &s, NULL);
 	annots_clear(&notes);
 
 	/* A rectangle of a set size: following the pointer, then put down. */
