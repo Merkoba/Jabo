@@ -59,12 +59,18 @@ struct render_state {
 	int tool;
 	const uint32_t *palette;
 	int colour;
+
+	/* Words are being written: the last of the notes, with a caret at its
+	 * end. And whether there is anything for the undo button to take. */
+	bool typing;
+	bool can_undo;
 };
 
 /* Where on the toolbar a point is. */
 #define RENDER_HIT_NONE (-1) /* not on it */
 #define RENDER_HIT_BAR 0     /* on it, between the buttons */
 #define RENDER_HIT_TOOL 1    /* plus an annot_kind */
+#define RENDER_HIT_UNDO 8    /* the undo button */
 #define RENDER_HIT_COLOUR 16 /* plus an index into the palette */
 
 int render_toolbar_hit(cairo_t *cr, const struct render_state *s, double x, double y);

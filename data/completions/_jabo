@@ -48,8 +48,8 @@ _jabo() {
         '--hints[region mode\: show the controls]' \
         '--no-magnifier[region mode\: no close-up next to the pointer]' \
         '--no-snap[region mode\: a click does not select a window]' \
-        '--annotate-color[region mode\: colour the arrow and the pencil start with]:colour:(red orange yellow green blue purple white black)' \
-        '--annotate-width[region mode\: how wide the arrow and the pencil draw]:pixels (1-64):' \
+        '--annotate-color[region mode\: colour annotations start in]:colour:(red orange yellow green blue purple white black)' \
+        '--annotate-width[region mode\: how wide lines are drawn, and how big text is]:pixels (1-64):' \
         '--color-format[color mode\: how the colour is written]:format:(hex rgb hsl)' \
         '--config[read the defaults from this file]:file:_files' \
         '--no-config[do not read a configuration file]' \

@@ -7,6 +7,7 @@
   wayland-scanner,
   wayland,
   wayland-protocols,
+  libxkbcommon,
   cairo,
   libpng,
   libjpeg,
@@ -40,6 +41,7 @@ stdenv.mkDerivation {
   buildInputs = [
     wayland
     wayland-protocols
+    libxkbcommon
     cairo
     libpng
     libjpeg

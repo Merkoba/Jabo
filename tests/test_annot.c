@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "check.h"
 #include "annot.h"
@@ -165,9 +166,95 @@ static void test_bake(void) {
 	free(crop);
 }
 
+static void test_text(void) {
+	struct annots list = {0};
+	struct annot *a = annots_add(&list, ANNOT_TEXT, 0x3584e4, 4, 1, 10, 20);
+
+	CHECK(a && a->n == 1 && a->text && *a->text == '\0');
+	CHECK(annot_trivial(a));
+
+	/* Moving the pointer does nothing to words. */
+	annot_extend(a, 90, 90, false);
+	CHECK(a->n == 1 && near(a->pt[0].x, 10) && near(a->pt[0].y, 20));
+
+	CHECK(annot_text_append(a, " "));
+	CHECK(annot_trivial(a));
+	CHECK(annot_text_append(a, "h\303\251"));
+	CHECK(!annot_trivial(a));
+	CHECK(strcmp(a->text, " h\303\251") == 0);
+
+	/* A character of two bytes goes in one go. */
+	CHECK(annot_text_backspace(a) && strcmp(a->text, " h") == 0);
+	CHECK(annot_text_backspace(a) && annot_text_backspace(a));
+	CHECK(!annot_text_backspace(a));
+	CHECK(!annot_text_append(a, ""));
+
+	/* Not for anything else. */
+	struct annot *b = annots_add(&list, ANNOT_ARROW, 0, 4, 1, 0, 0);
+	CHECK(b && !b->text && !annot_text_append(b, "x"));
+
+	/* There is a limit to how much. */
+	char block[1025];
+	memset(block, 'x', 1024);
+	block[1024] = '\0';
+	a = &list.a[0];
+
+	for (int i = 0; i < 4; i++) {
+		CHECK(annot_text_append(a, block));
+	}
+
+	CHECK(!annot_text_append(a, "x"));
+
+	/* The font is not forgotten with the words. */
+	list.font = "serif";
+	annots_clear(&list);
+	CHECK(list.n == 0 && list.font && strcmp(list.font, "serif") == 0);
+}
+
+static void test_text_bake(void) {
+	/* Black words, a line and a half, on white: they leave dark pixels, and
+	 * the caret ends up past the last of them, on the second line. */
+	enum { W = 200, H = 100 };
+	uint32_t *px = malloc(W * H * 4);
+	struct image shot = { W, H, px }, img = { W, H, malloc(W * H * 4) };
+	struct annots list = {0};
+
+	for (int i = 0; i < W * H; i++) {
+		px[i] = img.px[i] = 0xffffffffu;
+	}
+
+	struct annot *a = annots_add(&list, ANNOT_TEXT, 0x000000, 4, 1, 10, 10);
+	CHECK(a && annot_text_append(a, "HI\nHI"));
+	CHECK(annots_bake(&img, &list, &shot, 0, 0));
+
+	int dark = 0;
+
+	for (int i = 0; i < W * H; i++) {
+		dark += (img.px[i] & 0xff) < 0x40;
+	}
+
+	CHECK(dark > 50);
+	CHECK(img.px[5 * W + 5] == 0xffffffffu);
+
+	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+	cairo_t *cr = cairo_create(surface);
+	double x, y, h;
+
+	annot_text_caret(cr, a, NULL, &x, &y, &h);
+	CHECK(x > 15 && h > 10 && near(y, 10 + h));
+	cairo_destroy(cr);
+	cairo_surface_destroy(surface);
+
+	annots_clear(&list);
+	free(px);
+	free(img.px);
+}
+
 int main(void) {
 	test_color_parse();
 	test_list();
+	test_text();
+	test_text_bake();
 	test_pixelate();
 	test_bake();
 	return check_result();

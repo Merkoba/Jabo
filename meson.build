@@ -29,6 +29,7 @@ libpng = dependency('libpng')
 libjpeg = dependency('libjpeg')
 libwebp = dependency('libwebp')
 libsystemd = dependency('libsystemd')
+xkbcommon = dependency('xkbcommon')
 threads = dependency('threads')
 libm = cc.find_library('m', required: false)
 
@@ -79,7 +80,7 @@ executable(
   'src/shm.c',
   'src/clipboard.c',
   protocol_sources,
-  dependencies: [wayland_client, cairo, libpng, libjpeg, libwebp, libsystemd, threads, libm],
+  dependencies: [wayland_client, xkbcommon, cairo, libpng, libjpeg, libwebp, libsystemd, threads, libm],
   install: true,
 )
 

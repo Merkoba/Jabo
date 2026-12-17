@@ -38,7 +38,7 @@ confirm it.
 | `Ctrl` + arrow keys | Resize it by one pixel, from its bottom right corner |
 | `Shift` with either | Ten pixels at a time |
 | `Enter`, `Ctrl+S`, or double click on the rectangle | Take the screenshot |
-| `A`, `P`, `R` | Take up the arrow, the pencil or the censor ([below](#drawing-on-it)) |
+| `A`, `P`, `R`, `T` | Take up the arrow, the pencil, the censor or text ([below](#drawing-on-it)) |
 | `Esc` or right click | Cancel, or first put down the tool in hand |
 
 The pointer changes shape to show what a drag would do. `--hints` adds a
@@ -64,14 +64,15 @@ A selection lives on one monitor; it cannot span two.
 
 ### Drawing on it
 
-Once there is a rectangle, a small strip of tools sits beside it: three
-tools, and the colours they draw in.
+Once there is a rectangle, a small strip of tools sits beside it: four
+tools, the colours they draw in, and an undo button.
 
 | Tool | Key | What a drag does |
 | --- | --- | --- |
 | Arrow | `A` | An arrow from where the drag starts to where it ends |
 | Pencil | `P` | A freehand line; a click leaves a dot |
 | Censor | `R` | A rectangle that turns what is under it into a mosaic |
+| Text | `T` | Nothing; a click starts writing there |
 
 Click a tool or press its key to take it up, and once more to put it down.
 While a tool is in hand, drags draw instead of moving or resizing the
@@ -80,9 +81,18 @@ cancelling. The arrow keys still move the rectangle.
 
 | Input | Effect |
 | --- | --- |
-| Click a colour | The arrow and the pencil draw in it from then on |
+| Click a colour | The tools draw in it from then on, and text being written takes it too |
 | Hold `Shift` while drawing | An arrow in steps of 45 degrees, a straight pencil line, a square mosaic |
-| `Ctrl+Z` | Take back the last thing drawn |
+| `Ctrl+Z`, or the undo button | Take back the last thing drawn or written |
+
+While text is being written, the keyboard writes it, in your keyboard
+layout: `Backspace` takes a character back, `Shift+Enter` starts a new line,
+and `Enter` or `Esc` finishes, keeping the text tool in hand. A click
+somewhere else finishes too, and starts new text there. `Ctrl+Z` and
+`Ctrl+S` still work as ever. Text is bold, in the colour picked, with a rim
+that keeps it readable on any background, and sized by `--annotate-width`
+(18 pixels at the default 4). Text cannot be edited again once finished;
+undo it and write it anew.
 
 What is drawn ends at the frame, and ends up in the picture exactly as it
 looks. It belongs to the rectangle: moving the rectangle takes it along,
@@ -96,7 +106,7 @@ unreadable, but an average still says something about what it was made from:
 for a secret that matters, cover generously.
 
 `--annotate-color` and `--annotate-width` set the colour that is in hand at
-first and how wide the lines are:
+first and how wide the lines are, which also sets how big text is:
 
 ```sh
 jabo region --annotate-color '#00c2ff' --annotate-width 6
@@ -251,11 +261,11 @@ jabo <mode> [options]
       --no-magnifier   Region mode: no close-up next to the pointer
       --no-snap        Region mode: a click does not select a window
       --annotate-color COLOR
-                       Region mode: what the arrow and the pencil draw
-                       in at first, #rrggbb or a name (default: red)
+                       Region mode: the colour annotations start in,
+                       #rrggbb or a name (default: red)
       --annotate-width N
-                       Region mode: how wide they draw, in pixels
-                       (default: 4)
+                       Region mode: how wide lines are drawn, in
+                       pixels, which also sizes text (default: 4)
       --color-format FORMAT
                        Color mode: hex, rgb or hsl (default: hex)
       --config FILE    Read the defaults from FILE instead of
@@ -429,7 +439,7 @@ look, all of which lives in `src/render.c`:
 | `src/kwin.c` | Capture through KWin's D-Bus interface |
 | `src/region.c` | The overlay: Wayland surfaces, pointer and keyboard |
 | `src/render.c` | What the overlay looks like |
-| `src/annot.c` | What is drawn onto a selection: arrows, pencil lines, mosaics |
+| `src/annot.c` | What is drawn onto a selection: arrows, pencil lines, mosaics, text |
 | `src/image.c` | Pixel format conversion, cropping, encoding |
 | `src/geom.c` | Rectangles: `--geometry`, where the windows are, drags that keep a shape |
 | `src/conf.c` | The lines of the configuration file |

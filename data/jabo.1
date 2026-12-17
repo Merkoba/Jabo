@@ -165,7 +165,7 @@ Region mode: no close-up of the pixels next to the pointer.
 Region mode: a click does not select the window under the pointer.
 .TP
 .BI \-\-annotate\-color " COLOR"
-Region mode: the colour the arrow and the pencil draw in at first, as
+Region mode: the colour annotations are made in at first, as
 .B #rrggbb
 or one of
 .BR red ,
@@ -182,7 +182,7 @@ The default is
 .TP
 .BI \-\-annotate\-width " N"
 Region mode: how wide the arrow and the pencil draw, in pixels, from 1 to
-64. The default is 4.
+64. Text is sized by it too. The default is 4.
 .TP
 .BI \-\-color\-format " FORMAT"
 Color mode: how the colour is written,
@@ -241,8 +241,8 @@ Ten pixels at a time.
 .B Enter, Ctrl+S, or a double click on the rectangle
 Take the screenshot.
 .TP
-.B A, P, R
-Take up the arrow, the pencil or the censor, or put it down again. The
+.B A, P, R, T
+Take up the arrow, the pencil, the censor or text, or put it down again. The
 strip of tools beside the rectangle does the same with a click.
 .TP
 .B Esc or a right click
@@ -252,13 +252,23 @@ A selection lives on one monitor.
 .PP
 With a tool in hand a drag draws onto the rectangle instead of moving or
 resizing it: an arrow, a freehand line, or a rectangle that turns what is
-under it into a mosaic. A click on one of the colours beside the tools makes
-the arrow and the pencil draw in it.
+under it into a mosaic. With text in hand a click starts writing there, in
+the keyboard's layout;
+.B Backspace
+takes a character back,
+.B Shift+Enter
+starts a new line, and
+.B Enter
+or
+.B Esc
+finishes. A click on one of the colours beside the tools makes them draw in
+it.
 .B Shift
 keeps an arrow to steps of 45 degrees, a pencil line straight and a mosaic
 square, and
 .B Ctrl+Z
-takes back the last thing drawn. What is drawn ends at the frame and is part
+or the undo button at the end of the strip takes back the last thing drawn
+or written. What is drawn ends at the frame and is part
 of the picture. It moves with the rectangle, and is thrown away when a new
 rectangle is selected.
 .SH COLOR MODE

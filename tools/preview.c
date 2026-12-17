@@ -259,6 +259,12 @@ int main(int argc, char **argv) {
 		annot_extend(a, 0.34 * w + i * 0.004 * w, 0.52 * h + sin(i * 0.4) * 0.02 * h, false);
 	}
 
+	a = annots_add(&notes, ANNOT_TEXT, annot_palette[0], 4 * scale, scale, 0.56 * w, 0.62 * h);
+
+	if (a) {
+		annot_text_append(a, "Look here\nand here");
+	}
+
 	struct rect bar = { (int)(0.51 * w - 210 * scale), (int)(0.22 * h - 90 * scale),
 		(int)(420 * scale), (int)(160 * scale) };
 
@@ -274,8 +280,15 @@ int main(int argc, char **argv) {
 	s.tool = ANNOT_PENCIL + 1;
 	s.colour = 2;
 	failed |= shoot(argv[1], "annotate-tool", shot, backdrop, &s, NULL);
+	s.can_undo = true;
 	s.hints = false;
 	failed |= shoot(argv[1], "detail-toolbar", shot, backdrop, &s, &bar);
+	s.tool = ANNOT_TEXT + 1;
+	s.colour = 0;
+	s.typing = true;
+	s.hints = true;
+	failed |= shoot(argv[1], "annotate-text", shot, backdrop, &s, NULL);
+	s.typing = false;
 
 	/* The whole screen selected: the toolbar has to come inside. */
 	s.sel = (struct rect){ 0, 0, w, h };

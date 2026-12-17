@@ -112,9 +112,13 @@ struct annot *annots_add(struct annots *list, enum annot_kind kind, uint32_t col
 	};
 
 	/* An arrow and a rectangle are two points from the start; the second
-	 * one is what moves. */
-	if (!push_point(a, x, y) || (kind != ANNOT_PENCIL && !push_point(a, x, y))) {
+	 * one is what moves. Words have one, and start out as none. */
+	bool two = kind == ANNOT_ARROW || kind == ANNOT_CENSOR;
+
+	if (!push_point(a, x, y) || (two && !push_point(a, x, y)) ||
+			(kind == ANNOT_TEXT && !(a->text = calloc(1, 1)))) {
 		free(a->pt);
+		free(a->text);
 		return NULL;
 	}
 
@@ -182,6 +186,8 @@ bool annot_trivial(const struct annot *a) {
 		struct rect r = censor_rect(a);
 		return r.w < 3 || r.h < 3;
 	}
+	case ANNOT_TEXT:
+		return !a->text || strspn(a->text, " \n") == strlen(a->text);
 	default:
 		return a->n < 1;
 	}
@@ -192,17 +198,20 @@ bool annots_undo(struct annots *list) {
 		return false;
 	}
 
-	free(list->a[--list->n].pt);
+	list->n--;
+	free(list->a[list->n].pt);
+	free(list->a[list->n].text);
 	return true;
 }
 
 void annots_clear(struct annots *list) {
 	for (int i = 0; i < list->n; i++) {
 		free(list->a[i].pt);
+		free(list->a[i].text);
 	}
 
 	free(list->a);
-	*list = (struct annots){0};
+	*list = (struct annots){ .font = list->font };
 }
 
 void annots_move(struct annots *list, double dx, double dy) {
@@ -214,6 +223,100 @@ void annots_move(struct annots *list, double dx, double dy) {
 			a->pt[k].y += dy;
 		}
 	}
+}
+
+/* ------------------------------------------------------------------------
+ * Words
+ * --------------------------------------------------------------------- */
+
+/* Enough for a note on a screenshot, and a bound on a held-down key. */
+#define TEXT_MAX 4096
+
+bool annot_text_append(struct annot *a, const char *utf8) {
+	if (a->kind != ANNOT_TEXT || !a->text || !utf8 || !*utf8) {
+		return false;
+	}
+
+	size_t have = strlen(a->text), add = strlen(utf8);
+
+	if (have + add > TEXT_MAX) {
+		return false;
+	}
+
+	char *text = realloc(a->text, have + add + 1);
+
+	if (!text) {
+		return false;
+	}
+
+	memcpy(text + have, utf8, add + 1);
+	a->text = text;
+	return true;
+}
+
+bool annot_text_backspace(struct annot *a) {
+	if (a->kind != ANNOT_TEXT || !a->text || !*a->text) {
+		return false;
+	}
+
+	size_t n = strlen(a->text);
+
+	/* Back over the bytes that continue a character to the one that
+	 * starts it. */
+	do {
+		n--;
+	} while (n > 0 && ((unsigned char)a->text[n] & 0xc0) == 0x80);
+
+	a->text[n] = '\0';
+	return true;
+}
+
+double annot_text_size(double width) {
+	/* The default line of four pixels writes at eighteen. */
+	return 10.0 + width * 2.0;
+}
+
+/* Sets the font words are written in, and says how big it is. */
+static double text_font(cairo_t *cr, const struct annot *a, const char *font) {
+	double size = annot_text_size(a->width / a->scale) * a->scale;
+
+	cairo_select_font_face(cr, font ? font : "sans-serif", CAIRO_FONT_SLANT_NORMAL,
+		CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, size);
+	return size;
+}
+
+/* The height of a line, and how far its baseline is below its top. */
+static void text_metrics(cairo_t *cr, double *line, double *ascent) {
+	cairo_font_extents_t fe;
+
+	cairo_font_extents(cr, &fe);
+	*line = fe.ascent + fe.descent;
+	*ascent = fe.ascent;
+}
+
+void annot_text_caret(cairo_t *cr, const struct annot *a, const char *font,
+		double *x, double *y, double *h) {
+	double line, ascent;
+
+	cairo_save(cr);
+	text_font(cr, a, font);
+	text_metrics(cr, &line, &ascent);
+
+	const char *last = a->text ? a->text : "";
+	int lines = 0;
+
+	for (const char *nl; (nl = strchr(last, '\n')); last = nl + 1) {
+		lines++;
+	}
+
+	cairo_text_extents_t te;
+	cairo_text_extents(cr, last, &te);
+	cairo_restore(cr);
+
+	*x = a->pt[0].x + te.x_advance;
+	*y = a->pt[0].y + lines * line;
+	*h = line;
 }
 
 /* ------------------------------------------------------------------------
@@ -372,6 +475,60 @@ static void draw_censor(cairo_t *cr, const struct annot *a, const struct image *
 	free(px);
 }
 
+/* Light colours get a dark rim and dark ones a light rim, so that words
+ * stay readable on whatever they are written over. */
+static void set_rim(cairo_t *cr, uint32_t color) {
+	double r = ((color >> 16) & 0xff) / 255.0, g = ((color >> 8) & 0xff) / 255.0;
+	double b = (color & 0xff) / 255.0;
+
+	if (0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55) {
+		cairo_set_source_rgba(cr, 0.1, 0.1, 0.1, 0.9);
+	}
+	else {
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+	}
+}
+
+static void draw_text(cairo_t *cr, const struct annot *a, const char *font) {
+	if (!a->text || !*a->text) {
+		return;
+	}
+
+	double line, ascent;
+	char *copy = strdup(a->text);
+
+	if (!copy) {
+		return;
+	}
+
+	cairo_save(cr);
+	double size = text_font(cr, a, font);
+	text_metrics(cr, &line, &ascent);
+
+	/* Every line as an outline: a rim around it first, then the colour. */
+	int i = 0;
+
+	for (char *ln = copy, *next; ln; ln = next, i++) {
+		next = strchr(ln, '\n');
+
+		if (next) {
+			*next++ = '\0';
+		}
+
+		cairo_move_to(cr, a->pt[0].x, a->pt[0].y + ascent + i * line);
+		cairo_text_path(cr, ln);
+	}
+
+	set_rim(cr, a->color);
+	cairo_set_line_width(cr, fmax(1.5 * a->scale, size * 0.16));
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_stroke_preserve(cr);
+	set_color(cr, a->color);
+	cairo_fill(cr);
+	cairo_restore(cr);
+	free(copy);
+}
+
 void annots_draw(cairo_t *cr, const struct annots *list, const struct image *shot) {
 	cairo_save(cr);
 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
@@ -392,6 +549,9 @@ void annots_draw(cairo_t *cr, const struct annots *list, const struct image *sho
 		}
 		else if (a->kind == ANNOT_PENCIL) {
 			draw_pencil(cr, a);
+		}
+		else if (a->kind == ANNOT_TEXT) {
+			draw_text(cr, a, list->font);
 		}
 	}
 

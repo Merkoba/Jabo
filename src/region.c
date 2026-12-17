@@ -5,10 +5,12 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
 
 #include "annot.h"
 #include "cursor-shape-v1-client-protocol.h"
@@ -92,6 +94,10 @@ struct seat {
 	uint32_t cursor; /* the shape last asked for, 0 for none */
 	bool ctrl_left, ctrl_right, shift_left, shift_right;
 	int32_t repeat_rate, repeat_delay; /* per second, and milliseconds */
+
+	/* The keyboard's layout, which only matters for writing words. */
+	struct xkb_keymap *keymap;
+	struct xkb_state *xkb;
 };
 
 struct region {
@@ -150,13 +156,18 @@ struct region {
 	double draw_x, draw_y;
 	bool drawing;
 
+	/* Words are being written: the last annotation on the list is them, and
+	 * the keyboard writes instead of doing what its keys otherwise do. */
+	bool typing;
+	struct xkb_context *xkb;
+
 	/* The last press that landed on the selection. */
 	bool clicked;
 	uint32_t click_time;
 	double click_x, click_y;
 
 	/* Wayland leaves repeating a held key to the client: a timer, and the
-	 * arrow key it is repeating. */
+	 * key it is repeating: an arrow, or one that writes. */
 	int repeat_fd;
 	uint32_t repeat_key;
 	struct seat *repeat_seat;
@@ -317,6 +328,8 @@ static void output_draw(struct output *o) {
 		state.tool = rg->tool;
 		state.palette = rg->palette;
 		state.colour = rg->colour;
+		state.typing = rg->typing;
+		state.can_undo = rg->notes.n > 0;
 
 		/* While a corner or an edge is being pulled, a close-up of where
 		 * it is, on the side away from the rectangle. */
@@ -627,10 +640,44 @@ static int toolbar_hit(const struct region *rg, const struct output *o) {
 }
 
 static void update_cursors(struct region *rg);
+static void repeat_stop(struct region *rg);
+
+/* Stops writing. Words that came to nothing are not kept. */
+static void text_finish(struct region *rg) {
+	if (!rg->typing) {
+		return;
+	}
+
+	rg->typing = false;
+
+	if (rg->notes.n > 0 && annot_trivial(&rg->notes.a[rg->notes.n - 1])) {
+		annots_undo(&rg->notes);
+	}
+
+	repeat_stop(rg);
+	output_schedule(rg->target);
+}
+
+/* Takes back the last thing drawn or written, unless it is being drawn. */
+static void undo(struct region *rg) {
+	if (rg->drag == DRAG_DRAW || !annots_undo(&rg->notes)) {
+		return;
+	}
+
+	/* If that was the words being written, there is no more writing. */
+	if (rg->typing) {
+		rg->typing = false;
+		repeat_stop(rg);
+	}
+
+	output_schedule(rg->target);
+}
 
 /* Takes a tool in hand, or with 0 puts down the one that is. A stroke that
- * was being drawn goes with it. */
+ * was being drawn goes with it, and words being written are done. */
 static void set_tool(struct region *rg, int tool) {
+	text_finish(rg);
+
 	if (rg->drag == DRAG_DRAW) {
 		if (rg->drawing) {
 			annots_undo(&rg->notes);
@@ -649,6 +696,7 @@ static void set_tool(struct region *rg, int tool) {
 static void forget_notes(struct region *rg) {
 	annots_clear(&rg->notes);
 	rg->tool = 0;
+	rg->typing = false;
 }
 
 /* What a press at the pointer's position would take hold of. */
@@ -754,6 +802,9 @@ static void seat_update_cursor(struct seat *seat, bool force) {
 	}
 	else if (rg->drag == DRAG_NONE && rg->tool && rg->focus && rg->focus != rg->target) {
 		cursor = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
+	}
+	else if (rg->tool == ANNOT_TEXT + 1) {
+		cursor = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT;
 	}
 	else {
 		cursor = grip_cursor(grip);
@@ -958,7 +1009,16 @@ static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
 
 		if (hit >= RENDER_HIT_COLOUR) {
 			rg->colour = clampi(hit - RENDER_HIT_COLOUR, 0, ANNOT_PALETTE - 1);
+
+			/* Words being written take the colour too. */
+			if (rg->typing) {
+				rg->notes.a[rg->notes.n - 1].color = rg->palette[rg->colour];
+			}
+
 			output_schedule(o);
+		}
+		else if (hit == RENDER_HIT_UNDO) {
+			undo(rg);
 		}
 		else if (hit >= RENDER_HIT_TOOL) {
 			int tool = hit - RENDER_HIT_TOOL + 1;
@@ -974,6 +1034,17 @@ static void drag_begin(struct region *rg, struct output *o, uint32_t time) {
 		rg->clicked = false;
 
 		if (o != rg->target) {
+			return;
+		}
+
+		/* Words start where the click is, and the ones before are done. */
+		if (rg->tool == ANNOT_TEXT + 1) {
+			double scale = (double)o->shot->width / o->logical_w;
+
+			text_finish(rg);
+			rg->typing = annots_add(&rg->notes, ANNOT_TEXT, rg->palette[rg->colour],
+				rg->line * scale, scale, rg->px, rg->py) != NULL;
+			output_schedule(o);
 			return;
 		}
 
@@ -1185,7 +1256,8 @@ static const struct wl_pointer_listener pointer_listener = {
 };
 
 /* ------------------------------------------------------------------------
- * Keyboard: raw key codes are enough for the handful of keys that matter
+ * Keyboard: raw key codes are enough for the handful of keys that matter,
+ * and the layout only comes into it for writing words
  * --------------------------------------------------------------------- */
 
 static bool is_arrow(uint32_t key) {
@@ -1273,10 +1345,106 @@ static void repeat_start(struct region *rg, struct seat *seat, uint32_t key) {
 	}
 }
 
+static void seat_forget_keymap(struct seat *seat) {
+	if (seat->xkb) {
+		xkb_state_unref(seat->xkb);
+		seat->xkb = NULL;
+	}
+
+	if (seat->keymap) {
+		xkb_keymap_unref(seat->keymap);
+		seat->keymap = NULL;
+	}
+}
+
 static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
 		int32_t fd, uint32_t size) {
-	(void)data, (void)keyboard, (void)format, (void)size;
+	struct seat *seat = data;
+	(void)keyboard;
+
+	seat_forget_keymap(seat);
+
+	/* Without it the keys still do everything but write. */
+	if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && seat->rg->xkb && size > 0) {
+		char *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+
+		if (map != MAP_FAILED) {
+			seat->keymap = xkb_keymap_new_from_buffer(seat->rg->xkb, map, strnlen(map, size),
+				XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+			munmap(map, size);
+		}
+
+		if (seat->keymap) {
+			seat->xkb = xkb_state_new(seat->keymap);
+		}
+	}
+
 	close(fd);
+}
+
+static bool is_modifier(uint32_t key) {
+	return key == KEY_LEFTCTRL || key == KEY_RIGHTCTRL || key == KEY_LEFTSHIFT ||
+		key == KEY_RIGHTSHIFT || key == KEY_LEFTALT || key == KEY_RIGHTALT ||
+		key == KEY_LEFTMETA || key == KEY_RIGHTMETA || key == KEY_CAPSLOCK ||
+		key == KEY_COMPOSE;
+}
+
+/* A key pressed while words are being written. True when it was taken for
+ * that, and is to do nothing else. */
+static bool text_key(struct region *rg, struct seat *seat, uint32_t key, bool repeat) {
+	struct annot *a = &rg->notes.a[rg->notes.n - 1];
+	bool enter = key == KEY_ENTER || key == KEY_KPENTER;
+	bool changed = false;
+
+	if (is_modifier(key)) {
+		return false;
+	}
+
+	/* Done with these words, though not with the tool. Shift+Enter is a
+	 * new line instead. */
+	if (key == KEY_ESC || (enter && !seat->shift_left && !seat->shift_right)) {
+		text_finish(rg);
+		return true;
+	}
+
+	if (enter) {
+		changed = annot_text_append(a, "\n");
+	}
+	else if (key == KEY_BACKSPACE) {
+		changed = annot_text_backspace(a);
+	}
+	else if (seat->xkb) {
+		char utf8[64];
+
+		xkb_state_key_get_utf8(seat->xkb, key + 8, utf8, sizeof(utf8));
+
+		/* Control characters, from Tab or Delete, are not written. */
+		if ((unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f) {
+			changed = annot_text_append(a, utf8);
+		}
+	}
+
+	if (!repeat && !enter && seat->keymap && xkb_keymap_key_repeats(seat->keymap, key + 8)) {
+		repeat_start(rg, seat, key);
+	}
+
+	if (changed) {
+		output_schedule(rg->target);
+	}
+
+	/* Any other key, an arrow or a space, is taken too: it would otherwise
+	 * move the selection out from under the words. */
+	return true;
+}
+
+/* What a held key does again, each time the timer goes off. */
+static void key_repeat(struct region *rg, struct seat *seat, uint32_t key) {
+	if (rg->typing) {
+		text_key(rg, seat, key, true);
+	}
+	else if (is_arrow(key)) {
+		nudge(rg, seat, key);
+	}
 }
 
 static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
@@ -1328,6 +1496,16 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 
 	bool ctrl = seat->ctrl_left || seat->ctrl_right;
 
+	if (!pressed && rg->repeat_key == key && rg->repeat_seat == seat) {
+		repeat_stop(rg);
+	}
+
+	/* While words are being written the keys write them, all but those
+	 * held with Control, which still undo and capture. */
+	if (pressed && rg->typing && !ctrl && text_key(rg, seat, key, false)) {
+		return;
+	}
+
 	if (key == KEY_ESC && pressed) {
 		if (rg->tool) {
 			set_tool(rg, 0);
@@ -1336,8 +1514,9 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 			rg->cancelled = rg->done = true;
 		}
 	}
-	else if ((key == KEY_A || key == KEY_P || key == KEY_R) && !ctrl) {
-		int tool = (key == KEY_A ? ANNOT_ARROW : (key == KEY_P ? ANNOT_PENCIL : ANNOT_CENSOR)) + 1;
+	else if ((key == KEY_A || key == KEY_P || key == KEY_R || key == KEY_T) && !ctrl) {
+		int tool = (key == KEY_A ? ANNOT_ARROW : key == KEY_P ? ANNOT_PENCIL :
+			key == KEY_R ? ANNOT_CENSOR : ANNOT_TEXT) + 1;
 
 		/* The key of the tool in hand puts it down again. */
 		if (pressed && rg->have && !rg->opt->pick &&
@@ -1346,8 +1525,8 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 		}
 	}
 	else if (key == KEY_Z && ctrl) {
-		if (pressed && rg->drag != DRAG_DRAW && annots_undo(&rg->notes)) {
-			output_schedule(rg->target);
+		if (pressed) {
+			undo(rg);
 		}
 	}
 	else if (key == KEY_LEFTCTRL) {
@@ -1380,9 +1559,6 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 			nudge(rg, seat, key);
 			repeat_start(rg, seat, key);
 		}
-		else if (rg->repeat_key == key && rg->repeat_seat == seat) {
-			repeat_stop(rg);
-		}
 	}
 	else if ((key == KEY_ENTER || key == KEY_KPENTER
 			|| (key == KEY_S && (seat->ctrl_left || seat->ctrl_right))) && pressed) {
@@ -1398,6 +1574,7 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 			}
 		}
 		else if (rg->have) {
+			text_finish(rg);
 			rg->done = true;
 		}
 		else if (aimed && is_fixed(rg)) {
@@ -1412,8 +1589,12 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
 
 static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_t serial,
 		uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
-	(void)data, (void)keyboard, (void)serial, (void)depressed, (void)latched;
-	(void)locked, (void)group;
+	struct seat *seat = data;
+	(void)keyboard, (void)serial;
+
+	if (seat->xkb) {
+		xkb_state_update_mask(seat->xkb, depressed, latched, locked, 0, 0, group);
+	}
 }
 
 static void keyboard_repeat_info(void *data, struct wl_keyboard *keyboard, int32_t rate,
@@ -1482,6 +1663,8 @@ static void seat_destroy(struct seat *seat) {
 	if (seat->keyboard) {
 		wl_keyboard_release(seat->keyboard);
 	}
+
+	seat_forget_keymap(seat);
 
 	wl_seat_release(seat->wl_seat);
 	wl_list_remove(&seat->link);
@@ -1645,7 +1828,7 @@ static bool pump(struct region *rg) {
 		 * make the selection leap. */
 		if (read(rg->repeat_fd, &ticks, sizeof(ticks)) == sizeof(ticks) &&
 				rg->repeat_key && rg->repeat_seat) {
-			nudge(rg, rg->repeat_seat, rg->repeat_key);
+			key_repeat(rg, rg->repeat_seat, rg->repeat_key);
 		}
 	}
 
@@ -1660,6 +1843,8 @@ enum region_result region_select(const struct region_options *opt, struct region
 
 	wl_list_init(&rg.outputs);
 	wl_list_init(&rg.seats);
+	rg.notes.font = opt->font;
+	rg.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 
 	/* The colour that was asked for is the one in hand at first. If it is
 	 * not on the palette it takes the place of the first one there. */
@@ -1751,6 +1936,7 @@ enum region_result region_select(const struct region_options *opt, struct region
 		result = REGION_CANCELLED;
 	}
 	else {
+		text_finish(&rg);
 		out->image = image_crop(rg.target->shot, rg.sel);
 		out->output = strdup(rg.target->name);
 		out->rect = rg.sel;
@@ -1780,6 +1966,10 @@ out:
 
 	if (rg.repeat_fd >= 0) {
 		close(rg.repeat_fd);
+	}
+
+	if (rg.xkb) {
+		xkb_context_unref(rg.xkb);
 	}
 
 	if (rg.shape_manager) {

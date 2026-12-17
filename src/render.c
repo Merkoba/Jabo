@@ -33,7 +33,7 @@ static const struct hint selection_hints[] = {
 	{ "Drag", "to adjust" },
 	{ "Arrows", "to move" },
 	{ "Ctrl+Arrows", "to resize" },
-	{ "A P R", "to annotate" },
+	{ "A P R T", "to annotate" },
 	{ "Enter", "to capture" },
 	{ "Esc", "to cancel" },
 };
@@ -44,6 +44,21 @@ static const struct hint draw_hints[] = {
 	{ "Ctrl+Z", "to undo" },
 	{ "Enter", "to capture" },
 	{ "Esc", "to put the tool down" },
+};
+
+static const struct hint text_hints[] = {
+	{ "Click", "to write" },
+	{ "Ctrl+Z", "to undo" },
+	{ "Enter", "to capture" },
+	{ "Esc", "to put the tool down" },
+};
+
+static const struct hint typing_hints[] = {
+	{ "Type", "to write" },
+	{ "Shift+Enter", "for a new line" },
+	{ "Enter", "to finish" },
+	{ "Click", "to write elsewhere" },
+	{ "Ctrl+Z", "to undo" },
 };
 
 static const struct hint fixed_hover_hints[] = {
@@ -275,6 +290,14 @@ static struct plaque hint_plaque(cairo_t *cr, const struct render_state *s,
 	else if (s->fixed && s->hover) {
 		*hints = fixed_hover_hints;
 		count = COUNT(fixed_hover_hints);
+	}
+	else if (s->selecting && s->typing) {
+		*hints = typing_hints;
+		count = COUNT(typing_hints);
+	}
+	else if (s->selecting && s->tool == ANNOT_TEXT + 1) {
+		*hints = text_hints;
+		count = COUNT(text_hints);
 	}
 	else if (s->selecting && s->tool) {
 		*hints = draw_hints;
@@ -622,6 +645,29 @@ static void stud(cairo_t *cr, const struct render_state *s, double cx, double cy
 	cairo_fill(cr);
 }
 
+/* Where the next character of the words being written goes. */
+static void caret_draw(cairo_t *cr, const struct render_state *s, const struct annot *a) {
+	double x, y, h, lw = fmax(2.0, floor(2.0 * s->scale + 0.5));
+	uint32_t c = a->color;
+
+	annot_text_caret(cr, a, s->notes->font, &x, &y, &h);
+	x = floor(x + lw) + 0.5 * lw;
+
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+	cairo_set_line_width(cr, lw + 2.0 * s->scale);
+	cairo_set_source_rgba(cr, INK, 0.6);
+	cairo_move_to(cr, x, y - s->scale);
+	cairo_line_to(cr, x, y + h + s->scale);
+	cairo_stroke(cr);
+
+	cairo_set_line_width(cr, lw);
+	cairo_set_source_rgb(cr, ((c >> 16) & 0xff) / 255.0, ((c >> 8) & 0xff) / 255.0,
+		(c & 0xff) / 255.0);
+	cairo_move_to(cr, x, y);
+	cairo_line_to(cr, x, y + h);
+	cairo_stroke(cr);
+}
+
 static void selection_draw(cairo_t *cr, const struct render_state *s) {
 	double u = s->scale, lw = line_width(s);
 	double x = s->sel.x, y = s->sel.y, w = s->sel.w, h = s->sel.h;
@@ -644,6 +690,11 @@ static void selection_draw(cairo_t *cr, const struct render_state *s) {
 		cairo_rectangle(cr, x, y, w, h);
 		cairo_clip(cr);
 		annots_draw(cr, s->notes, s->shot);
+
+		if (s->typing) {
+			caret_draw(cr, s, &s->notes->a[s->notes->n - 1]);
+		}
+
 		cairo_restore(cr);
 	}
 
@@ -727,7 +778,7 @@ static void selection_bounds(cairo_t *cr, const struct render_state *s, struct r
 }
 
 /* ------------------------------------------------------------------------
- * The toolbar: three tools and the colours they draw in
+ * The toolbar: the tools, the colours they draw in, and undo
  * --------------------------------------------------------------------- */
 
 struct toolbar {
@@ -770,7 +821,7 @@ static struct toolbar toolbar_place(cairo_t *cr, const struct render_state *s) {
 		.dot = floor(22.0 * u),
 	};
 
-	t.w = 2.0 * t.pad + ANNOT_KINDS * t.cell + t.sep + ANNOT_PALETTE * t.dot;
+	t.w = 2.0 * t.pad + ANNOT_KINDS * t.cell + 2.0 * t.sep + ANNOT_PALETTE * t.dot + t.cell;
 	t.h = t.cell + 2.0 * t.pad;
 
 	double cx = s->sel.x + (s->sel.w - t.w) * 0.5;
@@ -829,6 +880,11 @@ static double toolbar_dots(const struct toolbar *t) {
 	return t->x + t->pad + ANNOT_KINDS * t->cell + t->sep;
 }
 
+/* Where the undo button starts. */
+static double toolbar_undo(const struct toolbar *t) {
+	return toolbar_dots(t) + ANNOT_PALETTE * t->dot + t->sep;
+}
+
 int render_toolbar_hit(cairo_t *cr, const struct render_state *s, double x, double y) {
 	struct toolbar t = toolbar_place(cr, s);
 
@@ -846,10 +902,14 @@ int render_toolbar_hit(cairo_t *cr, const struct render_state *s, double x, doub
 		return RENDER_HIT_COLOUR + (int)(dx / t.dot);
 	}
 
+	if (x >= toolbar_undo(&t) && x < toolbar_undo(&t) + t.cell) {
+		return RENDER_HIT_UNDO;
+	}
+
 	return RENDER_HIT_BAR;
 }
 
-/* The three tools as small drawings, each in a box of r around its centre. */
+/* The tools as small drawings, each in a box of r around its centre. */
 static void tool_icon(cairo_t *cr, const struct render_state *s, int kind,
 		double cx, double cy, double r, bool active) {
 	double alpha = active ? 1.0 : 0.88;
@@ -877,6 +937,32 @@ static void tool_icon(cairo_t *cr, const struct render_state *s, int kind,
 		cairo_move_to(cr, cx - r, cy + r * 0.6);
 		cairo_curve_to(cr, cx - r * 0.5, cy - r * 2.0, cx + r * 0.1, cy + r * 2.4,
 			cx + r, cy - r * 0.7);
+		cairo_stroke(cr);
+	}
+	else if (kind == ANNOT_TEXT) {
+		/* A capital T, with a foot. */
+		cairo_move_to(cr, cx - r, cy - r * 0.75);
+		cairo_line_to(cr, cx - r, cy - r);
+		cairo_line_to(cr, cx + r, cy - r);
+		cairo_line_to(cr, cx + r, cy - r * 0.75);
+		cairo_move_to(cr, cx, cy - r);
+		cairo_line_to(cr, cx, cy + r);
+		cairo_move_to(cr, cx - r * 0.4, cy + r);
+		cairo_line_to(cr, cx + r * 0.4, cy + r);
+		cairo_stroke(cr);
+	}
+	else if (kind == ANNOT_KINDS) {
+		/* Undo: an arrow that turns back on itself, to the left. */
+		double ax = cx - r, ay = cy - r * 0.45, rr = r * 0.72;
+
+		cairo_new_path(cr);
+		cairo_arc(cr, cx + r * 0.25, ay + rr, rr, -1.5707963267948966, 1.5707963267948966);
+		cairo_line_to(cr, cx - r * 0.35, ay + 2.0 * rr);
+		cairo_move_to(cr, cx + r * 0.25, ay);
+		cairo_line_to(cr, ax, ay);
+		cairo_move_to(cr, ax + r * 0.5, ay - r * 0.5);
+		cairo_line_to(cr, ax, ay);
+		cairo_line_to(cr, ax + r * 0.5, ay + r * 0.5);
 		cairo_stroke(cr);
 	}
 	else {
@@ -954,6 +1040,20 @@ static void toolbar_draw(cairo_t *cr, const struct render_state *s) {
 			cairo_stroke(cr);
 		}
 	}
+
+	sx = floor(toolbar_undo(&t) - t.sep * 0.5) + (fmod(lw, 2.0) > 0.5 ? 0.5 : 0.0);
+
+	cairo_set_line_width(cr, lw);
+	cairo_set_source_rgba(cr, PAPER, 0.20);
+	cairo_move_to(cr, sx, t.y + t.pad + 4.0 * u);
+	cairo_line_to(cr, sx, t.y + t.h - t.pad - 4.0 * u);
+	cairo_stroke(cr);
+
+	/* Faint while there is nothing to undo. */
+	cairo_push_group(cr);
+	tool_icon(cr, s, ANNOT_KINDS, toolbar_undo(&t) + t.cell * 0.5, cy, t.cell * 0.24, false);
+	cairo_pop_group_to_source(cr);
+	cairo_paint_with_alpha(cr, s->can_undo ? 1.0 : 0.3);
 }
 
 static void toolbar_bounds(cairo_t *cr, const struct render_state *s, struct rectlist *out) {

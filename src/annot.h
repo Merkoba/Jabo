@@ -7,13 +7,15 @@
 #include "jabo.h"
 
 /* What can be drawn onto a selection before it is captured: arrows, freehand
- * lines, and rectangles that make what is under them unreadable. Everything
+ * lines, rectangles that make what is under them unreadable, and words.
+ * Everything
  * is in the pixels of the monitor, and nothing here knows about Wayland. */
 
 enum annot_kind {
 	ANNOT_ARROW,  /* from the first point to the second */
 	ANNOT_PENCIL, /* through every point */
 	ANNOT_CENSOR, /* the rectangle between two corners, as a mosaic */
+	ANNOT_TEXT,   /* words, the top left of their first line at the point */
 	ANNOT_KINDS,
 };
 
@@ -28,11 +30,14 @@ struct annot {
 	double scale;   /* the monitor's pixels per logical pixel */
 	int n, cap;
 	struct annot_point *pt;
+	char *text; /* UTF-8, lines split by '\n'; only for ANNOT_TEXT */
 };
 
 struct annots {
 	int n, cap;
 	struct annot *a;
+	const char *font; /* what words are written in, NULL for the default;
+	                   * not owned, and kept by annots_clear() */
 };
 
 /* The colours on offer. */
@@ -53,7 +58,8 @@ struct annot *annots_add(struct annots *list, enum annot_kind kind, uint32_t col
  * where it started, and a censored rectangle is a square. */
 void annot_extend(struct annot *a, double x, double y, bool constrain);
 
-/* Too small to be meant: an arrow without length, a rectangle without area. */
+/* Too small to be meant: an arrow without length, a rectangle without area,
+ * words without a letter. */
 bool annot_trivial(const struct annot *a);
 
 /* Takes the last one away again. False when there was none. */
@@ -61,6 +67,18 @@ bool annots_undo(struct annots *list);
 
 void annots_clear(struct annots *list);
 void annots_move(struct annots *list, double dx, double dy);
+
+/* Writing: adds UTF-8 to the end of the words, or takes their last
+ * character away. False when nothing changed. */
+bool annot_text_append(struct annot *a, const char *utf8);
+bool annot_text_backspace(struct annot *a);
+
+/* How big words are written for a line of this width, in pixels. */
+double annot_text_size(double width);
+
+/* Where the next character goes: the top of the caret, and how tall it is. */
+void annot_text_caret(cairo_t *cr, const struct annot *a, const char *font,
+	double *x, double *y, double *h);
 
 /* The side of a mosaic's blocks for a censored rectangle of this size. */
 int annot_block(int w, int h, double scale);
