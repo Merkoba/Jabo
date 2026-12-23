@@ -17,7 +17,7 @@
 #include "conf.h"
 #include "geom.h"
 #include "image.h"
-#include "kwin.h"
+#include "capture.h"
 #include "notify.h"
 #include "region.h"
 
@@ -31,8 +31,7 @@ enum {
 };
 
 enum {
-	OPT_SHADOW = 256,
-	OPT_NO_DECORATION,
+	OPT_NO_DECORATION = 256,
 	OPT_FONT,
 	OPT_HINTS,
 	OPT_NO_MAGNIFIER,
@@ -63,7 +62,7 @@ struct config {
 	const char *exec;
 	double wait;
 	bool no_save, no_clipboard;
-	bool cursor, shadow, no_decoration, hints;
+	bool cursor, no_decoration, hints;
 	bool no_magnifier, no_snap, notify;
 	bool last, have_geometry, have_format;
 	struct rect geometry;
@@ -120,7 +119,6 @@ static void usage(FILE *out) {
 		"      --exec COMMAND   Run COMMAND through sh once the file is saved,\n"
 		"                       with its path as $1 and in $JABO_FILE; a\n"
 		"                       command without a $ gets the path put after it\n"
-		"      --shadow         Window mode: include the window's shadow\n"
 		"      --no-decoration  Window mode: leave out the title bar and borders\n"
 		"      --last           Region mode: capture the last selected region\n"
 		"                       again, without asking\n"
@@ -522,7 +520,7 @@ static bool last_load(char **output, struct rect *r) {
 
 /* A rectangle of one monitor, with nothing put on screen. */
 static struct image *capture_rect(const char *monitor, struct rect r, bool cursor) {
-	struct image *screen = kwin_capture_screen(monitor, cursor);
+	struct image *screen = capture_screen(monitor, cursor);
 
 	if (!screen) {
 		return NULL;
@@ -586,7 +584,6 @@ static const struct option options[] = {
 	{ "monitor", required_argument, NULL, 'm' },
 	{ "pointer", no_argument, NULL, 'p' },
 	{ "wait", required_argument, NULL, 'w' },
-	{ "shadow", no_argument, NULL, OPT_SHADOW },
 	{ "no-decoration", no_argument, NULL, OPT_NO_DECORATION },
 	{ "font", required_argument, NULL, OPT_FONT },
 	{ "hints", no_argument, NULL, OPT_HINTS },
@@ -647,9 +644,6 @@ static bool apply(struct config *cfg, int opt, const char *arg, bool on,
 			return false;
 		}
 
-		break;
-	case OPT_SHADOW:
-		cfg->shadow = on;
 		break;
 	case OPT_NO_DECORATION:
 		cfg->no_decoration = on;
@@ -981,7 +975,7 @@ static int pick_color(const struct config *cfg, int lock) {
 	enum region_result r = region_select(&opt, &pick);
 	char text[32];
 
-	kwin_close();
+	capture_close();
 	free(pick.output);
 
 	if (r != REGION_OK || !pick.image) {
@@ -1104,7 +1098,7 @@ static int run(const struct config *cfg_in, bool *busy) {
 		enum region_result r = region_select(&opt, &pick);
 
 		if (r == REGION_CANCELLED) {
-			kwin_close();
+			capture_close();
 			return EXIT_CANCELLED;
 		}
 
@@ -1116,16 +1110,16 @@ static int run(const struct config *cfg_in, bool *busy) {
 		free(pick.output);
 	}
 	else if (is_window) {
-		img = kwin_capture_window(cfg.cursor, !cfg.no_decoration, cfg.shadow);
+		img = capture_window(cfg.cursor, !cfg.no_decoration);
 	}
 	else if (is_monitor) {
-		img = kwin_capture_screen(cfg.monitor, cfg.cursor);
+		img = capture_screen(cfg.monitor, cfg.cursor);
 	}
 	else {
-		img = kwin_capture_workspace(cfg.cursor);
+		img = capture_workspace(cfg.cursor);
 	}
 
-	kwin_close();
+	capture_close();
 
 	if (!img) {
 		return EXIT_ERROR;

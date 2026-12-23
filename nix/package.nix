@@ -51,11 +51,8 @@ stdenv.mkDerivation {
 
   doCheck = true;
 
-  # The binary must not be wrapped: KWin authorises screenshots by comparing
-  # the caller's executable with the Exec= line of the installed desktop file.
-
   meta = {
-    description = "Screenshot tool for KDE Plasma on Wayland";
+    description = "Screenshot tool for river and the glue desktop";
     license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "jabo";

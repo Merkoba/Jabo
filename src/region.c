@@ -16,7 +16,7 @@
 #include "cursor-shape-v1-client-protocol.h"
 #include "geom.h"
 #include "image.h"
-#include "kwin.h"
+#include "capture.h"
 #include "region.h"
 #include "render.h"
 #include "shm.h"
@@ -550,7 +550,7 @@ static void output_destroy(struct output *o) {
 }
 
 /* ------------------------------------------------------------------------
- * wl_output: only the name matters, it is how KWin identifies a monitor
+ * wl_output: only the name matters, it is how a monitor is asked for
  * --------------------------------------------------------------------- */
 
 static void output_geometry(void *data, struct wl_output *wl_output, int32_t x, int32_t y,
@@ -1742,7 +1742,7 @@ static bool output_freeze(struct output *o, bool cursor, bool pick) {
 		return false;
 	}
 
-	o->shot = kwin_capture_screen(o->name, cursor);
+	o->shot = capture_screen(o->name, cursor);
 
 	if (!o->shot) {
 		return false;
@@ -1905,7 +1905,7 @@ enum region_result region_select(const struct region_options *opt, struct region
 	/* Where the windows are, also from before the overlay: it would be one
 	 * of them. Doing without is fine. */
 	if (opt->snap && !opt->pick && !is_fixed(&rg)) {
-		char *layout = kwin_query_layout();
+		char *layout = capture_layout();
 
 		if (layout) {
 			wl_list_for_each(o, &rg.outputs, link) {
@@ -1915,6 +1915,10 @@ enum region_result region_select(const struct region_options *opt, struct region
 			free(layout);
 		}
 	}
+
+	/* Nothing more is captured: the connection that did it would only
+	 * sit there unread for as long as the overlay is up. */
+	capture_close();
 
 	rg.repeat_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 

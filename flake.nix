@@ -1,5 +1,5 @@
 {
-  description = "Jabo - a screenshot tool for KDE Plasma on Wayland";
+  description = "Jabo - a screenshot tool for river and the glue desktop";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 

@@ -7,7 +7,7 @@
 #include "check.h"
 #include "image.h"
 
-/* QImage::Format values, as KWin reports them. */
+/* The pixel layouts, numbered as image.c has them. */
 enum {
 	RGB32 = 4, ARGB32 = 5, ARGB32_PRE = 6,
 	RGBX8888 = 16, RGBA8888 = 17, RGBA8888_PRE = 18,
@@ -96,7 +96,7 @@ static void test_make_opaque(void) {
 
 /* Converts a single pixel given as bytes in memory order. */
 static uint32_t one(uint32_t format, const uint8_t *bytes, size_t len) {
-	struct image *img = image_from_qimage(format, 1, 1, (int)len, bytes, len);
+	struct image *img = image_from_pixels(format, 1, 1, (int)len, bytes, len);
 	uint32_t p = img ? img->px[0] : 0xdeadbeefu;
 
 	image_free(img);
@@ -171,27 +171,27 @@ static void test_layout(void) {
 	memcpy(data, &px[0], 8);
 	memcpy(data + 12, &px[2], 8);
 
-	struct image *img = image_from_qimage(ARGB32_PRE, 2, 2, 12, data, sizeof(data));
+	struct image *img = image_from_pixels(ARGB32_PRE, 2, 2, 12, data, sizeof(data));
 
 	CHECK(img && img->width == 2 && img->height == 2);
 	CHECK(img && memcmp(img->px, px, sizeof(px)) == 0);
 	image_free(img);
 
 	/* The last row may come without its padding. */
-	img = image_from_qimage(ARGB32_PRE, 2, 2, 12, data, 20);
+	img = image_from_pixels(ARGB32_PRE, 2, 2, 12, data, 20);
 	CHECK(img != NULL);
 	image_free(img);
 
 	/* What cannot be right is refused, and said to be. */
 	int before = check_complaints;
 
-	CHECK(image_from_qimage(ARGB32_PRE, 2, 2, 12, data, 19) == NULL);
-	CHECK(image_from_qimage(ARGB32_PRE, 2, 2, 7, data, sizeof(data)) == NULL);
-	CHECK(image_from_qimage(ARGB32_PRE, 0, 2, 12, data, sizeof(data)) == NULL);
-	CHECK(image_from_qimage(ARGB32_PRE, 2, -1, 12, data, sizeof(data)) == NULL);
-	CHECK(image_from_qimage(RGBA64, 2, 2, 12, data, sizeof(data)) == NULL);
-	CHECK(image_from_qimage(3, 2, 2, 12, data, sizeof(data)) == NULL);
-	CHECK(image_from_qimage(999, 2, 2, 12, data, sizeof(data)) == NULL);
+	CHECK(image_from_pixels(ARGB32_PRE, 2, 2, 12, data, 19) == NULL);
+	CHECK(image_from_pixels(ARGB32_PRE, 2, 2, 7, data, sizeof(data)) == NULL);
+	CHECK(image_from_pixels(ARGB32_PRE, 0, 2, 12, data, sizeof(data)) == NULL);
+	CHECK(image_from_pixels(ARGB32_PRE, 2, -1, 12, data, sizeof(data)) == NULL);
+	CHECK(image_from_pixels(RGBA64, 2, 2, 12, data, sizeof(data)) == NULL);
+	CHECK(image_from_pixels(3, 2, 2, 12, data, sizeof(data)) == NULL);
+	CHECK(image_from_pixels(999, 2, 2, 12, data, sizeof(data)) == NULL);
 	CHECK(check_complaints == before + 7);
 }
 
@@ -420,11 +420,101 @@ static void test_colours(void) {
 	CHECK(colour_is(0xffff0001u, COLOR_HSL, "hsl(0, 100%, 50%)"));
 }
 
+/* wl_shm formats: 0 and 1, and DRM's four character codes. */
+#define FOURCC(a, b, c, d) \
+	((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+
+static uint32_t one_shm(uint32_t format, uint32_t pixel) {
+	struct image *img = image_from_shm(format, 1, 1, 4, (const uint8_t *)&pixel, 4);
+	uint32_t out = img ? img->px[0] : 0xdeadbeefu;
+
+	image_free(img);
+	return out;
+}
+
+static void test_shm_formats(void) {
+	uint32_t q = 0;
+
+	CHECK(one_shm(0, 0x80402010u) == 0x80402010u);                       /* ARGB8888 */
+	CHECK(one_shm(1, 0x00112233u) == 0xff112233u);                       /* XRGB8888 */
+	CHECK(one_shm(FOURCC('X', 'B', '2', '4'), 0x00332211u) == 0xff112233u);
+	CHECK(one_shm(FOURCC('A', 'B', '2', '4'), 0x80102030u) == 0x80302010u);
+	CHECK(one_shm(FOURCC('X', 'R', '3', '0'), (0x3ffu << 20) | (0x200u << 10)) == 0xffff8000u);
+	CHECK(one_shm(FOURCC('X', 'B', '3', '0'), (0x3ffu << 20) | (0x200u << 10)) == 0xff0080ffu);
+
+	CHECK(image_shm_qformat(1, &q) && q == RGB32);
+	CHECK(image_shm_qformat(FOURCC('A', 'B', '3', '0'), &q) && q == A2BGR30_PRE);
+	CHECK(!image_shm_qformat(FOURCC('N', 'V', '1', '2'), &q));
+
+	int before = check_complaints;
+
+	CHECK(image_from_shm(FOURCC('N', 'V', '1', '2'), 1, 1, 4, (const uint8_t *)&q, 4) == NULL);
+	CHECK(check_complaints == before + 1);
+}
+
+/* A monitor shows the numbered picture; `transform` says how it is mounted,
+ * and so what its own pixels hold. Setting that upright gives the picture
+ * back, whichever way it was turned. */
+static void test_upright(void) {
+	struct image *img = numbered(5, 3);
+
+	/* On a monitor turned by 90 degrees, what is seen at (x, y) is here
+	 * among the monitor's own pixels. */
+	struct image *turned = image_new(3, 5);
+
+	for (int y = 0; y < 3; y++) {
+		for (int x = 0; x < 5; x++) {
+			turned->px[(4 - x) * 3 + y] = img->px[y * 5 + x];
+		}
+	}
+
+	struct image *up = image_upright(turned, 1);
+
+	CHECK(up && up->width == 5 && up->height == 3);
+	CHECK(up && memcmp(up->px, img->px, 15 * 4) == 0);
+	image_free(up);
+
+	/* Each one is undone by its opposite: the turns by the turn the other
+	 * way, the mirrored ones by themselves. */
+	static const int opposite[8] = { 0, 3, 2, 1, 4, 5, 6, 7 };
+
+	for (int t = 0; t < 8; t++) {
+		struct image *a = image_upright(img, t);
+		struct image *b = a ? image_upright(a, opposite[t]) : NULL;
+
+		CHECK(a && a->width == ((t & 1) ? 3 : 5) && a->height == ((t & 1) ? 5 : 3));
+		CHECK(b && b->width == 5 && b->height == 3 && memcmp(b->px, img->px, 15 * 4) == 0);
+
+		/* And none of them but the first leaves the picture as it was. */
+		if (t != 0 && a && !(t & 1)) {
+			CHECK(memcmp(a->px, img->px, 15 * 4) != 0);
+		}
+
+		image_free(a);
+		image_free(b);
+	}
+
+	/* Upside down, the first pixel is the last. */
+	up = image_upright(img, 2);
+	CHECK(up && up->px[0] == img->px[14] && up->px[14] == img->px[0]);
+	image_free(up);
+
+	/* Mirrored, every row runs the other way. */
+	up = image_upright(img, 4);
+	CHECK(up && up->px[0] == img->px[4] && up->px[5] == img->px[9]);
+	image_free(up);
+
+	image_free(turned);
+	image_free(img);
+}
+
 int main(void) {
 	test_new();
 	test_crop();
 	test_make_opaque();
 	test_formats();
+	test_shm_formats();
+	test_upright();
 	test_layout();
 	test_png();
 	test_jpeg();

@@ -7,10 +7,23 @@
 struct image *image_new(int width, int height);
 void image_free(struct image *img);
 
-/* Converts raw pixels described by a QImage::Format value (which is what
- * KWin reports) into an image. Returns NULL on an unsupported format. */
-struct image *image_from_qimage(uint32_t qformat, int width, int height,
+/* Converts raw pixels in one of the layouts that image.c lists, which are
+ * named and numbered as Qt's QImage::Format has them, into an image. Returns
+ * NULL on an unsupported format. */
+struct image *image_from_pixels(uint32_t qformat, int width, int height,
 	int stride, const uint8_t *data, size_t len);
+
+/* The same for pixels described by a wl_shm format, which is what the
+ * compositor reports. */
+struct image *image_from_shm(uint32_t shm_format, int width, int height,
+	int stride, const uint8_t *data, size_t len);
+
+/* Whether a wl_shm format is one of those layouts, and which. */
+bool image_shm_qformat(uint32_t shm_format, uint32_t *qformat);
+
+/* A copy of a picture of a turned or mirrored monitor, set upright again.
+ * The transform is a wl_output one, 0 to 7. */
+struct image *image_upright(const struct image *img, int transform);
 
 struct image *image_crop(const struct image *img, struct rect r);
 

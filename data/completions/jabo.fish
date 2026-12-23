@@ -32,7 +32,6 @@ complete -c jabo -l quality -x -d 'jpg and webp quality, 1 to 100'
 complete -c jabo -l name -x -d 'File name as a strftime pattern'
 complete -c jabo -l notify -d 'Show a notification after a capture too'
 complete -c jabo -l exec -x -a '(__fish_complete_command)' -d 'Run this command with the saved file'
-complete -c jabo -l shadow -d "Window mode: include the window's shadow"
 complete -c jabo -l no-decoration -d 'Window mode: leave out title bar and borders'
 complete -c jabo -l last -d 'Region mode: capture the last region again'
 complete -c jabo -l geometry -x -d 'Region mode: capture X,Y,WxH without asking'

@@ -30,7 +30,6 @@ libjpeg = dependency('libjpeg')
 libwebp = dependency('libwebp')
 libsystemd = dependency('libsystemd')
 xkbcommon = dependency('xkbcommon')
-threads = dependency('threads')
 libm = cc.find_library('m', required: false)
 
 # Wayland protocol glue, generated from the XML descriptions.
@@ -43,6 +42,10 @@ protocols = [
   protocol_dir / 'stable/tablet/tablet-v2.xml',
   protocol_dir / 'staging/cursor-shape/cursor-shape-v1.xml',
   protocol_dir / 'staging/ext-data-control/ext-data-control-v1.xml',
+  protocol_dir / 'staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml',
+  protocol_dir / 'staging/ext-image-capture-source/ext-image-capture-source-v1.xml',
+  protocol_dir / 'staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml',
+  protocol_dir / 'unstable/xdg-output/xdg-output-unstable-v1.xml',
   meson.current_source_dir() / 'protocols/wlr-layer-shell-unstable-v1.xml',
 ]
 
@@ -70,17 +73,19 @@ executable(
   'jabo',
   'src/main.c',
   'src/annot.c',
+  'src/capture.c',
   'src/conf.c',
   'src/geom.c',
+  'src/glue.c',
   'src/image.c',
-  'src/kwin.c',
+  'src/json.c',
   'src/notify.c',
   'src/region.c',
   'src/render.c',
   'src/shm.c',
   'src/clipboard.c',
   protocol_sources,
-  dependencies: [wayland_client, xkbcommon, cairo, libpng, libjpeg, libwebp, libsystemd, threads, libm],
+  dependencies: [wayland_client, xkbcommon, cairo, libpng, libjpeg, libwebp, libsystemd, libm],
   install: true,
 )
 
@@ -134,6 +139,18 @@ test(
 )
 
 test(
+  'glue',
+  executable(
+    'test-glue',
+    'tests/test_glue.c',
+    'src/glue.c',
+    'src/json.c',
+    include_directories: 'src',
+    install: false,
+  ),
+)
+
+test(
   'conf',
   executable(
     'test-conf',
@@ -163,8 +180,7 @@ install_data(
   install_dir: datadir / 'zsh' / 'site-functions',
 )
 
-# KWin only lets a program take screenshots when an installed desktop file
-# names its exact binary and asks for the screenshot interface.
+# What puts jabo into the launcher.
 configure_file(
   input: 'data/jabo.desktop.in',
   output: 'jabo.desktop',

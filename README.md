@@ -1,6 +1,7 @@
 # Jabo
 
-A screenshot tool for KDE Plasma on Wayland that stays out of the way.
+A screenshot tool for [glue](#glue-and-river), the desktop built on river,
+that stays out of the way.
 
 You press a key, you get a screenshot: saved to disk and copied to the clipboard.
 No window opens, nothing asks what to do next.
@@ -205,21 +206,19 @@ nix profile install .
 
 ## Binding the keys
 
-In System Settings, open **Keyboard → Shortcuts**, choose **Add New →
-Command or Script…** and create one entry per mode:
+glue binds them out of the box: `Print` for a region, `Ctrl+Print` for the
+window and `Ctrl+Shift+Print` for the monitor. They can be changed in the
+`[bindings]` section of `~/.config/glue/config.toml`.
 
-| Command | Suggested key |
-| --- | --- |
-| `jabo region` | `Print` |
-| `jabo window` | `Meta+Print` |
-| `jabo monitor` | `Shift+Print` |
-| `jabo color` | `Ctrl+Print` |
+`jabo color` has no key there yet; add one the same way:
 
-Spectacle owns the `Print` keys by default. Plasma will offer to reassign them
-when you pick a key that is taken.
+```toml
+[bindings]
+"Shift+Print" = "spawn jabo color"
+```
 
-Once the package is installed, Jabo also shows up under **Add New →
-Application…**, with each mode as a separate action.
+Once the package is installed, Jabo also shows up in the launcher, with each
+mode as a separate action.
 
 ## Options
 
@@ -245,7 +244,6 @@ jabo <mode> [options]
       --exec COMMAND   Run COMMAND through sh once the file is saved,
                        with its path as $1 and in $JABO_FILE; a
                        command without a $ gets the path put after it
-      --shadow         Window mode: include the window's shadow
       --no-decoration  Window mode: leave out the title bar and borders
       --last           Region mode: capture the last selected region
                        again, without asking
@@ -372,37 +370,38 @@ jabo names the line and takes no screenshot.
 
 ## How it works
 
-- **Capture** goes through KWin's own `org.kde.KWin.ScreenShot2` D-Bus
-  interface, which hands the raw pixels over a pipe. This is what Spectacle
-  uses. There is no portal dialog and no intermediate file.
+- **Capture** goes through the `ext-image-copy-capture` Wayland protocol:
+  the compositor copies a monitor into a shared-memory buffer. There is no
+  portal dialog and no intermediate file.
 - **The region overlay** is one `wlr-layer-shell` surface per monitor showing
   that monitor's frozen frame. Only the parts that change are redrawn and sent
   to the compositor.
-- **The windows** that a click can select are asked from KWin as well. It
-  only tells scripts where they are, so a few lines of script are loaded,
-  report back over D-Bus and are unloaded again. This takes a few
-  milliseconds; if it does not work, the overlay simply has no windows to
-  offer.
+- **The windows** that a click can select are asked from gluewm, which
+  places them: one question on its socket. This takes a few milliseconds; if
+  it does not work, the overlay simply has no windows to offer.
 - **The clipboard** uses `ext-data-control`. On Wayland the program that owns
   the clipboard has to stay alive to hand the data out, so after a capture a
   small `jabo-clipboard` process stays in the background. It exits as soon as
   you copy something else.
 
-This makes Jabo KDE-only. The capture code is isolated in `src/kwin.c`, so
-another backend would be a contained piece of work.
+### glue and river
 
-### Permissions
+On glue nothing has to be set up. [river](https://codeberg.org/river/river)
+is a compositor that leaves the windows to a separate program, which on glue
+is gluewm, so that is where jabo asks what a Wayland compositor does not tell
+its clients: which monitor and which window are the active ones, and where
+the windows are. It needs a gluewm that answers the `layout` request
+(`gluectl layout` shows what it says).
 
-KWin restricts its screenshot interface. A program is allowed in when an
-installed `.desktop` file has an `Exec=` line naming that exact binary and
-lists `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`. The package
-installs such a file, which is also why the Nix package must not wrap the
-binary.
-
-On the system this was developed on (KWin 6.8.4) an unregistered build was
-let in as well, so `./run.sh` and development builds work without any setup
-there. If yours is refused, Jabo prints the exact `Exec=` line KWin expects;
-put it in a file under `~/.local/share/applications/`.
+- `jabo window` is the active window cut out of a picture of the screen, with
+  the title bar and the border gluewm draws around it, or with
+  `--no-decoration` only what the application draws. Something lying on top
+  of the window is in the picture too.
+- Under river with another window manager, or on any other compositor with
+  `ext-image-copy-capture`, the modes that need no such answer still work:
+  `region`, `monitor`, `all` and `color`. `jabo window` says that it cannot
+  tell which window is active, a click in region mode selects no window, and
+  `jabo monitor` without `--monitor` takes the first monitor.
 
 ## Building by hand
 
@@ -419,8 +418,9 @@ meson test -C build
 The tests cover what can be checked without a screen: pixel format
 conversion, cropping, the encoders, colours as text, the lines of the
 configuration file, the mosaic and the shapes that are drawn onto a
-selection, and the arithmetic of rectangles: KWin's window
-positions in a monitor's pixels, and a drag that keeps its shape.
+selection, the arithmetic of rectangles (window positions in a monitor's
+pixels, a drag that keeps its shape), setting the picture of a turned
+monitor upright, and reading what gluewm answers.
 
 The build also produces `build/jabo-preview`, which renders the overlay into
 PNG files without touching the screen. It is the quick way to work on the
@@ -436,7 +436,9 @@ look, all of which lives in `src/render.c`:
 | File | Role |
 | --- | --- |
 | `src/main.c` | Command line, saving, the order of things |
-| `src/kwin.c` | Capture through KWin's D-Bus interface |
+| `src/capture.c` | Capture through `ext-image-copy-capture` |
+| `src/glue.c` | Asking gluewm where the windows are |
+| `src/json.c` | Reading its answer |
 | `src/region.c` | The overlay: Wayland surfaces, pointer and keyboard |
 | `src/render.c` | What the overlay looks like |
 | `src/annot.c` | What is drawn onto a selection: arrows, pencil lines, mosaics, text |
@@ -453,8 +455,9 @@ look, all of which lives in `src/render.c`:
 ## History
 
 Jabo began in 2025 as grim and slurp joined into a single program for
-wlroots compositors. Version 2 is a rewrite for KDE Plasma and shares no code
-with them, but it owes them the idea.
+wlroots compositors. Version 2 was a rewrite for KDE Plasma that shares no
+code with them, but owes them the idea. It has since left Plasma and gone
+back to wlroots, for river and the glue desktop.
 
 ## License
 

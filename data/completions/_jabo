@@ -38,7 +38,6 @@ _jabo() {
         '--name[file name as a strftime pattern]:pattern:' \
         '--notify[show a notification after a capture too]' \
         '--exec[run this command with the saved file]:command:_command_names -e' \
-        "--shadow[window mode\: include the window's shadow]" \
         '--no-decoration[window mode\: leave out title bar and borders]' \
         '--last[region mode\: capture the last region again]' \
         '--geometry[region mode\: capture this rectangle without asking]:X,Y,WxH:' \

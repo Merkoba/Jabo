@@ -9,7 +9,6 @@ Terminal=false
 StartupNotify=false
 Categories=Utility;Graphics;
 Keywords=screenshot;capture;snip;
-X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 Actions=region;window;monitor;all;color;
 
 [Desktop Action region]

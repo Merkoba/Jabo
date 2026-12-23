@@ -31,7 +31,7 @@ struct snap {
 	struct rect *r;
 };
 
-/* Picks one monitor's windows out of a layout report (see kwin_query_layout)
+/* Picks one monitor's windows out of a layout report (see capture_layout)
  * and converts them from the desktop's logical coordinates into the pixels
  * of that monitor, whose image is width by height. Parts of a window that
  * hang off the monitor are cut away. Returns false, leaving `out` empty,

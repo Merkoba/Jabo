@@ -11,7 +11,9 @@
 
 #include "image.h"
 
-/* The subset of QImage::Format that KWin can plausibly hand out. */
+/* The pixel layouts that can be read, named and numbered as Qt's
+ * QImage::Format has them. What the compositor sends, a wl_shm format, is
+ * one of these. */
 enum {
 	QFMT_RGB32 = 4,
 	QFMT_ARGB32 = 5,
@@ -125,7 +127,7 @@ static uint32_t convert64(uint32_t fmt, uint64_t p) {
 	}
 }
 
-struct image *image_from_qimage(uint32_t qformat, int width, int height,
+struct image *image_from_pixels(uint32_t qformat, int width, int height,
 		int stride, const uint8_t *data, size_t len) {
 	int bpp;
 
@@ -148,13 +150,13 @@ struct image *image_from_qimage(uint32_t qformat, int width, int height,
 		bpp = 8;
 		break;
 	default:
-		complain("KWin sent pixel format %u, which jabo does not understand", qformat);
+		complain("the compositor sent pixel format %u, which jabo does not understand", qformat);
 		return NULL;
 	}
 
 	if (width <= 0 || height <= 0 || stride < width * bpp ||
 			len < (size_t)stride * (height - 1) + (size_t)width * bpp) {
-		complain("KWin sent a truncated image (%dx%d, stride %d, %zu bytes)",
+		complain("the compositor sent a truncated image (%dx%d, stride %d, %zu bytes)",
 			width, height, stride, len);
 		return NULL;
 	}
@@ -190,6 +192,94 @@ struct image *image_from_qimage(uint32_t qformat, int width, int height,
 	}
 
 	return img;
+}
+
+/* wl_shm formats: the two the protocol numbers itself, and DRM's four
+ * character codes for the rest. */
+#define FOURCC(a, b, c, d) \
+	((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+
+bool image_shm_qformat(uint32_t shm_format, uint32_t *qformat) {
+	static const struct {
+		uint32_t shm, q;
+	} known[] = {
+		{ 0, QFMT_ARGB32_PRE },
+		{ 1, QFMT_RGB32 },
+		{ FOURCC('X', 'B', '2', '4'), QFMT_RGBX8888 },
+		{ FOURCC('A', 'B', '2', '4'), QFMT_RGBA8888_PRE },
+		{ FOURCC('X', 'R', '3', '0'), QFMT_RGB30 },
+		{ FOURCC('A', 'R', '3', '0'), QFMT_A2RGB30_PRE },
+		{ FOURCC('X', 'B', '3', '0'), QFMT_BGR30 },
+		{ FOURCC('A', 'B', '3', '0'), QFMT_A2BGR30_PRE },
+	};
+
+	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+		if (known[i].shm == shm_format) {
+			*qformat = known[i].q;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+struct image *image_from_shm(uint32_t shm_format, int width, int height,
+		int stride, const uint8_t *data, size_t len) {
+	uint32_t qformat;
+
+	if (!image_shm_qformat(shm_format, &qformat)) {
+		complain("the compositor sent pixel format 0x%08x, which jabo does not understand",
+			shm_format);
+
+		return NULL;
+	}
+
+	return image_from_pixels(qformat, width, height, stride, data, len);
+}
+
+struct image *image_upright(const struct image *img, int transform) {
+	bool turned = transform & 1;
+	int w = img->width, h = img->height;
+	struct image *out = turned ? image_new(h, w) : image_new(w, h);
+
+	if (!out) {
+		return NULL;
+	}
+
+	for (int y = 0; y < out->height; y++) {
+		uint32_t *dst = out->px + (size_t)y * out->width;
+
+		for (int i = 0; i < out->width; i++) {
+			/* A flipped monitor shows everything mirrored, whichever way
+			 * it is turned as well. */
+			int x = (transform & 4) ? out->width - 1 - i : i;
+			int sx, sy;
+
+			/* Where in the turned picture this upright pixel is. */
+			switch (transform & 3) {
+			case 1:
+				sx = y;
+				sy = h - 1 - x;
+				break;
+			case 2:
+				sx = w - 1 - x;
+				sy = h - 1 - y;
+				break;
+			case 3:
+				sx = w - 1 - y;
+				sy = x;
+				break;
+			default:
+				sx = x;
+				sy = y;
+				break;
+			}
+
+			dst[i] = img->px[(size_t)sy * w + sx];
+		}
+	}
+
+	return out;
 }
 
 struct image *image_crop(const struct image *img, struct rect r) {
