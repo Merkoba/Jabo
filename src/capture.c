@@ -729,9 +729,12 @@ static struct image *compose(bool cursor, const struct rect *only) {
 		cairo_set_source_surface(cr, src, 0, 0);
 		cairo_pattern_set_filter(cairo_get_source(cr), exact ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
 
-		/* Laid over what is there: around the monitor the source is
-		 * nothing, and must not wipe out the ones already drawn. */
-		cairo_paint(cr);
+		/* Only where the monitor is: around it the source is nothing,
+		 * which must neither wipe out the monitors already drawn nor be
+		 * blended into the outermost pixels of one that is resized. */
+		cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+		cairo_rectangle(cr, 0, 0, img->width, img->height);
+		cairo_fill(cr);
 		cairo_restore(cr);
 		cairo_surface_destroy(src);
 	}
