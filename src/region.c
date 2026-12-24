@@ -38,6 +38,15 @@
  * it, it is one. */
 #define BIG_STEP 10
 
+/* The keyboard is the overlay's from the moment it is up. When it has not
+ * come this many milliseconds later, something else held on to it (see
+ * focus_tick), and it is asked for again: FOCUS_TRIES times at most, each
+ * wait twice the one before. FOCUS_GAP is how long the overlay does without
+ * in between, which is what makes the compositor hand it over anew. */
+#define FOCUS_WAIT_MS 150
+#define FOCUS_GAP_MS 50
+#define FOCUS_TRIES 4
+
 /* Which part of the selection the pointer is on. The edges combine into
  * corners. */
 enum {
@@ -93,6 +102,7 @@ struct seat {
 	uint32_t enter_serial;
 	uint32_t cursor; /* the shape last asked for, 0 for none */
 	bool ctrl_left, ctrl_right, shift_left, shift_right;
+	bool has_keys; /* the keyboard is on the overlay */
 	int32_t repeat_rate, repeat_delay; /* per second, and milliseconds */
 
 	/* The keyboard's layout, which only matters for writing words. */
@@ -171,6 +181,12 @@ struct region {
 	int repeat_fd;
 	uint32_t repeat_key;
 	struct seat *repeat_seat;
+
+	/* Asking for the keyboard again when it did not come: a timer, what
+	 * it is waiting to do, and how often it has been tried. */
+	int focus_fd;
+	enum { FOCUS_IDLE, FOCUS_CHECK, FOCUS_RESTORE } focus_phase;
+	int focus_tries;
 
 	bool done, cancelled, failed;
 };
@@ -924,6 +940,86 @@ static void pointer_moved(struct region *rg, wl_fixed_t sx, wl_fixed_t sy) {
 	output_schedule(o);
 }
 
+/* ------------------------------------------------------------------------
+ * Getting the keyboard
+ *
+ * An overlay with exclusive keyboard focus is handed the keyboard as soon
+ * as it is up, unless a popup that grabbed the input was open right then,
+ * like a menu of the panel. The grab keeps the keyboard for as long as the
+ * popup lives and the compositor (river, wlroots) does not make up for it
+ * afterwards: it has the overlay down as focused while no key reaches it.
+ * Giving the focus up and asking for it again is what gets it handed over
+ * for real, once the popup is gone.
+ * --------------------------------------------------------------------- */
+
+static void focus_arm(struct region *rg, int phase, long ms) {
+	struct itimerspec spec = {
+		.it_value = { ms / 1000, (ms % 1000) * 1000000L },
+	};
+
+	if (rg->focus_fd < 0 || timerfd_settime(rg->focus_fd, 0, &spec, NULL) != 0) {
+		phase = FOCUS_IDLE;
+	}
+
+	rg->focus_phase = phase;
+}
+
+/* Whether a keyboard that could be on the overlay is not. */
+static bool focus_missing(const struct region *rg) {
+	const struct seat *seat;
+	bool any = false;
+
+	wl_list_for_each(seat, &rg->seats, link) {
+		if (seat->has_keys) {
+			return false;
+		}
+
+		any = any || seat->keyboard;
+	}
+
+	return any;
+}
+
+static void focus_ask(struct region *rg, bool on) {
+	struct output *o;
+
+	wl_list_for_each(o, &rg->outputs, link) {
+		if (o->layer && o->configured) {
+			zwlr_layer_surface_v1_set_keyboard_interactivity(o->layer, on ? 1 : 0);
+			wl_surface_commit(o->surface);
+		}
+	}
+}
+
+/* The timer went off. */
+static void focus_tick(struct region *rg) {
+	if (rg->focus_phase == FOCUS_RESTORE) {
+		focus_ask(rg, true);
+		rg->focus_tries++;
+		focus_arm(rg, FOCUS_CHECK, (long)FOCUS_WAIT_MS << rg->focus_tries);
+		return;
+	}
+
+	if (rg->focus_phase != FOCUS_CHECK || !focus_missing(rg) ||
+			rg->focus_tries >= FOCUS_TRIES) {
+		rg->focus_phase = FOCUS_IDLE;
+		return;
+	}
+
+	focus_ask(rg, false);
+	focus_arm(rg, FOCUS_RESTORE, FOCUS_GAP_MS);
+}
+
+/* The pointer came to the overlay or pressed on it, which a popup's grab
+ * does not let through: if the keyboard is still missing, this is the
+ * moment it can be had. */
+static void focus_nudge(struct region *rg) {
+	if (rg->focus_phase == FOCUS_IDLE && focus_missing(rg)) {
+		rg->focus_tries = FOCUS_TRIES - 1;
+		focus_arm(rg, FOCUS_CHECK, 1);
+	}
+}
+
 static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
 		struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy) {
 	struct seat *seat = data;
@@ -941,6 +1037,7 @@ static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t seria
 
 	seat->enter_serial = serial;
 	seat_update_cursor(seat, true);
+	focus_nudge(rg);
 }
 
 static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
@@ -1188,6 +1285,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
 	struct region *rg = seat->rg;
 	bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
 	(void)pointer, (void)serial;
+
+	if (pressed) {
+		focus_nudge(rg);
+	}
 
 	if (button == BTN_RIGHT && pressed) {
 		/* The first one only puts the tool down: what was drawn is not to
@@ -1453,6 +1554,8 @@ static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t se
 	uint32_t *key;
 	(void)keyboard, (void)serial, (void)surface;
 
+	seat->has_keys = true;
+
 	/* Control or Shift may already be down when the overlay takes the
 	 * keyboard. */
 	seat->ctrl_left = seat->ctrl_right = false;
@@ -1478,6 +1581,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
 	struct seat *seat = data;
 	(void)keyboard, (void)serial, (void)surface;
 
+	seat->has_keys = false;
 	seat->rg->space = false;
 	seat->ctrl_left = seat->ctrl_right = false;
 	seat->shift_left = seat->shift_right = false;
@@ -1790,14 +1894,14 @@ static bool pump(struct region *rg) {
 		return false;
 	}
 
-	struct pollfd fds[2] = {
+	/* poll() passes over a descriptor that is not there. */
+	struct pollfd fds[3] = {
 		{ .fd = wl_display_get_fd(display), .events = POLLIN },
 		{ .fd = rg->repeat_fd, .events = POLLIN },
+		{ .fd = rg->focus_fd, .events = POLLIN },
 	};
 
-	nfds_t count = rg->repeat_fd >= 0 ? 2 : 1;
-
-	while (poll(fds, count, -1) < 0) {
+	while (poll(fds, 3, -1) < 0) {
 		if (errno != EINTR) {
 			wl_display_cancel_read(display);
 			return false;
@@ -1821,8 +1925,15 @@ static bool pump(struct region *rg) {
 		return false;
 	}
 
-	if (count == 2 && (fds[1].revents & POLLIN)) {
-		uint64_t ticks;
+	uint64_t ticks;
+
+	if (fds[2].revents & POLLIN) {
+		if (read(rg->focus_fd, &ticks, sizeof(ticks)) == sizeof(ticks)) {
+			focus_tick(rg);
+		}
+	}
+
+	if (fds[1].revents & POLLIN) {
 
 		/* However many ticks piled up, one step: a slow frame should not
 		 * make the selection leap. */
@@ -1836,7 +1947,7 @@ static bool pump(struct region *rg) {
 }
 
 enum region_result region_select(const struct region_options *opt, struct region_pick *out) {
-	struct region rg = { .opt = opt, .repeat_fd = -1 };
+	struct region rg = { .opt = opt, .repeat_fd = -1, .focus_fd = -1 };
 	enum region_result result = REGION_ERROR;
 	struct output *o, *o_next;
 	struct seat *seat, *seat_next;
@@ -1922,9 +2033,13 @@ enum region_result region_select(const struct region_options *opt, struct region
 
 	rg.repeat_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 
+	rg.focus_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+
 	wl_list_for_each(o, &rg.outputs, link) {
 		output_show(o);
 	}
+
+	focus_arm(&rg, FOCUS_CHECK, FOCUS_WAIT_MS);
 
 	while (!rg.done && pump(&rg)) {
 		/* Everything happens in the listeners. */
@@ -1970,6 +2085,10 @@ out:
 
 	if (rg.repeat_fd >= 0) {
 		close(rg.repeat_fd);
+	}
+
+	if (rg.focus_fd >= 0) {
+		close(rg.focus_fd);
 	}
 
 	if (rg.xkb) {

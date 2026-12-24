@@ -17,7 +17,7 @@
 
 stdenv.mkDerivation {
   pname = "jabo";
-  version = "3.0.0";
+  version = "3.0.1";
 
   src = lib.fileset.toSource {
     root = ../.;
